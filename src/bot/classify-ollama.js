@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
-import { MAX_KEYS, allRestingError, hasKeys, markKey, pickKey } from '../ai-keys.js';
+import { MAX_KEYS, allRestingError, confirmKey, fullRecheckDue, hasKeys, markKey, noteCheckedAll, pickKey } from '../ai-keys.js';
+import { healed } from '../heal-log.js';
 import { config } from '../config.js';
 import { normaliseResult } from './intents.js';
 import { productKeys } from './products.js';
@@ -51,24 +52,37 @@ export async function ollamaJson({ system, user, schema, temperature = 0, messag
     let response;
     let slot = 0;
     let lastKeyWasRefused = false;
-    for (let tried = 0; tried < MAX_KEYS; tried++) {
-        const picked = pickKey();
+    const tried = new Set();
+    let recheck = false;
+    for (let attempt = 0; attempt < MAX_KEYS; attempt++) {
+        let picked = pickKey(Date.now(), { skip: tried, ignoreRest: recheck });
+        if (!picked && !recheck && fullRecheckDue()) {
+            recheck = true;
+            picked = pickKey(Date.now(), { skip: tried, ignoreRest: true });
+        }
         if (!picked) throw allRestingError();
 
+        tried.add(picked.slot);
         lastKeyWasRefused = false;
         slot = picked.slot;
         const headers = { 'Content-Type': 'application/json' };
         if (picked.key) headers.Authorization = `Bearer ${picked.key}`;
         response = await post(fetchImpl, { method: 'POST', headers, signal: AbortSignal.timeout(config.ollama.timeoutMs), body: requestBody }, slot);
 
-        if (!picked.key || !KEY_FAILURES.includes(response.status)) break;
+        if (!picked.key || !KEY_FAILURES.includes(response.status)) {
+            if (picked.key && response.ok && confirmKey(picked.key)) healed(`Kunci AI ${picked.slot} dicek ulang dan sudah pulih, bot memakainya lagi`, 'otomatis');
+            break;
+        }
 
         const refusal = await response.json().catch(() => ({}));
         markKey(picked.key, response.status, refusal.error);
         lastKeyWasRefused = true;
     }
 
-    if (lastKeyWasRefused) throw allRestingError();
+    if (lastKeyWasRefused) {
+        noteCheckedAll();
+        throw allRestingError();
+    }
 
     const body = await response.json().catch(() => ({}));
 

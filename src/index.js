@@ -23,6 +23,7 @@ import { WORD_LISTS, addWord, removeWord, updateWord, wordRows } from './bot/wor
 import { chooseKey } from './ai-keys.js';
 import { aiSettings, listOllamaModels, loadAiSettings, updateAiSettings } from './ai-settings.js';
 import { classifyWithOllama } from './bot/classify-ollama.js';
+import { testKey } from './ai-key-test.js';
 import { startAiRecovery } from './ai-recovery.js';
 import { startAlerts } from './alerts.js';
 import { errorSummary } from './error-summary.js';
@@ -405,6 +406,12 @@ app.get('/settings', wrap(async (req, res) => {
 
 
 app.get('/ai', wrap(async (req, res) => res.json(aiSettings())));
+
+app.post('/ai/key/:slot/test', wrap(async (req, res) => {
+    const result = await testKey(req.params.slot);
+
+    res.json({ result, ai: aiSettings() });
+}));
 
 app.post('/ai/key/:slot/use', wrap(async (req, res) => {
     chooseKey(req.params.slot);

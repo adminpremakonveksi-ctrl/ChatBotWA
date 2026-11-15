@@ -9,12 +9,26 @@ export const MAX_KEYS = 4;
 export const DEFAULT_COOLDOWN_MINUTES = 30;
 export const TRANSIENT_COOLDOWN_MS = 60000;
 export const REJECTED_COOLDOWN_MS = 24 * 60 * 60000;
+export const FULL_RECHECK_EVERY_MS = 30000;
 
 const STATE_KEY = 'ai:key_state';
-const USAGE_LIMIT = /usage|limit|quota|upgrade|exceeded|weekly|daily|hourly|session/i;
+const SPENT_WORDS = /usage limit|usage credits|reached your|hourly|daily|weekly|monthly|quota|credits|subscribe|upgrade/i;
+const BUSY_WORDS = /concurren|too many|rate.?limit|slow down|try again/i;
+
+export function classifyRefusal(status, message = '') {
+    const text = String(message);
+    if (status === 401 || status === 403) return 'ditolak';
+    if (status === 402) return 'habis';
+    if (SPENT_WORDS.test(text) && !/concurren/i.test(text)) return 'habis';
+    if (BUSY_WORDS.test(text) || !text) return 'sibuk';
+
+    return 'sibuk';
+}
 
 const resting = new Map();
-let current = 0;
+let pinned = -1;
+let lastUsed = -1;
+let lastFullRecheck = 0;
 let announcedAllResting = false;
 let loaded = false;
 
@@ -23,7 +37,7 @@ const fingerprint = (key) => createHash('sha256').update(key).digest('hex').slic
 const persist = (now = Date.now()) => {
     try {
         const live = Object.fromEntries([...resting].filter(([, hold]) => hold.until > now));
-        setSetting(STATE_KEY, JSON.stringify({ current, resting: live }));
+        setSetting(STATE_KEY, JSON.stringify({ pinned, resting: live }));
     } catch (error) {
         logger.info({ err: error.message }, 'status kunci AI tidak tersimpan, hanya diingat selama bot jalan');
     }
@@ -35,13 +49,13 @@ const load = () => {
 
     try {
         const stored = JSON.parse(getSetting(STATE_KEY) || 'null');
-        if (Number.isInteger(stored?.current) && stored.current >= 0 && stored.current < MAX_KEYS) current = stored.current;
+        if (Number.isInteger(stored?.pinned) && stored.pinned >= 0 && stored.pinned < MAX_KEYS) pinned = stored.pinned;
         for (const [hash, hold] of Object.entries(stored?.resting ?? {})) {
-            if (Number.isFinite(hold?.until) && (hold.reason === 'habis' || hold.reason === 'ditolak')) resting.set(hash, { until: hold.until, reason: hold.reason });
+            if (Number.isFinite(hold?.until) && ['habis', 'ditolak', 'sibuk'].includes(hold.reason)) resting.set(hash, { until: hold.until, reason: hold.reason, status: hold.status ?? null, message: String(hold.message ?? '') });
         }
     } catch {
         resting.clear();
-        current = 0;
+        pinned = -1;
     }
 };
 
@@ -55,32 +69,50 @@ const holdOf = (key) => resting.get(fingerprint(key));
 
 const isResting = (key, now) => (holdOf(key)?.until ?? 0) > now;
 
-const firstUsable = (slots, now) => {
-    for (let step = 0; step < MAX_KEYS; step++) {
-        const index = (current + step) % MAX_KEYS;
-        if (slots[index] && !isResting(slots[index], now)) return index;
-    }
+const order = () => [...(pinned >= 0 ? [pinned] : []), ...Array.from({ length: MAX_KEYS }, (_, index) => index).filter((index) => index !== pinned)];
 
-    return -1;
-};
+const firstUsable = (slots, now, { skip = new Set(), ignoreRest = false } = {}) =>
+    order().find((index) => slots[index] && !skip.has(index + 1) && (ignoreRest || !isResting(slots[index], now))) ?? -1;
 
-export function pickKey(now = Date.now()) {
+export function pickKey(now = Date.now(), { skip = new Set(), ignoreRest = false } = {}) {
     load();
     const slots = keySlots();
     if (!slots.some(Boolean)) return { slot: 0, key: '' };
 
-    const index = firstUsable(slots, now);
+    const index = firstUsable(slots, now, { skip, ignoreRest });
     if (index < 0) return null;
 
-    if (index !== current) {
-        logger.info({ from: current + 1, to: index + 1 }, `kunci AI ${current + 1} sedang tidak bisa dipakai, pindah ke kunci ${index + 1}`);
-        healed(`Kunci AI ${current + 1} tidak bisa dipakai, bot pindah ke kunci ${index + 1}`, 'otomatis');
-        current = index;
-        persist(now);
+    const before = lastUsed >= 0 ? lastUsed : 0;
+    if (index !== before && !ignoreRest) {
+        logger.info({ from: before + 1, to: index + 1 }, `bot memakai kunci AI ${index + 1} (sebelumnya kunci ${before + 1})`);
+        healed(index > before ? `Kunci AI ${before + 1} tidak bisa dipakai, bot pindah ke kunci ${index + 1}` : `Kunci AI ${index + 1} sudah pulih, bot kembali memakai kunci ${index + 1}`, 'otomatis');
     }
+    lastUsed = index;
     announcedAllResting = false;
 
     return { slot: index + 1, key: slots[index] };
+}
+
+export function fullRecheckDue(now = Date.now()) {
+    if (now - lastFullRecheck < FULL_RECHECK_EVERY_MS) return false;
+    lastFullRecheck = now;
+
+    return true;
+}
+
+export const noteCheckedAll = (now = Date.now()) => {
+    lastFullRecheck = now;
+};
+
+export function confirmKey(key, now = Date.now()) {
+    load();
+    if (!holdOf(key)) return false;
+
+    resting.delete(fingerprint(key));
+    announcedAllResting = false;
+    persist(now);
+
+    return true;
 }
 
 export function chooseKey(slot, now = Date.now()) {
@@ -90,12 +122,22 @@ export function chooseKey(slot, now = Date.now()) {
     if (!key) throw Object.assign(new Error(`Kunci ${slot} belum diisi: isi kunci itu dulu di Atur AI`), { statusCode: 422 });
 
     resting.delete(fingerprint(key));
-    current = number - 1;
+    pinned = number - 1;
     announcedAllResting = false;
     persist(now);
     logger.info({ slot: number }, `kunci AI ${number} dipilih admin untuk dipakai sekarang`);
 
     return keyStatus(now);
+}
+
+export function releaseKey(key, now = Date.now()) {
+    load();
+    const was = isResting(key, now);
+    resting.delete(fingerprint(key));
+    announcedAllResting = false;
+    persist(now);
+
+    return was;
 }
 
 export const currentKey = () => pickKey()?.key ?? keySlots().find(Boolean) ?? '';
@@ -104,9 +146,12 @@ export function markKey(key, status, message = '', now = Date.now()) {
     if (!key) return;
     load();
 
-    const rejected = status === 401 || status === 403;
-    const duration = rejected ? REJECTED_COOLDOWN_MS : status === 402 || USAGE_LIMIT.test(String(message)) ? restingMs() : TRANSIENT_COOLDOWN_MS;
-    resting.set(fingerprint(key), { until: now + duration, reason: rejected ? 'ditolak' : 'habis' });
+    const slotIndex = keySlots().indexOf(key);
+    if (slotIndex === pinned) pinned = -1;
+    const reason = classifyRefusal(status, message);
+    const rejected = reason === 'ditolak';
+    const duration = rejected ? REJECTED_COOLDOWN_MS : reason === 'habis' ? restingMs() : TRANSIENT_COOLDOWN_MS;
+    resting.set(fingerprint(key), { until: now + duration, reason, status, message: String(message ?? '').slice(0, 200) });
     persist(now);
 
     if (rejected) {
@@ -125,7 +170,9 @@ export function allRestingError(now = Date.now()) {
         logger.warn({ keys: filled.length, recoversAt: new Date(recovery).toISOString() }, 'semua kunci AI sudah dicek satu per satu dan semuanya habis jatahnya: bot diam sampai ada yang pulih');
     }
 
-    return Object.assign(new Error('Ollama 429: semua kunci AI sudah dicek satu per satu dan semuanya habis jatahnya'), { status: 429 });
+    const said = [...new Set(filled.map((key) => holdOf(key)).filter((hold) => hold?.message).map((hold) => `${hold.status}: ${hold.message}`))].slice(0, 2).join(' | ');
+
+    return Object.assign(new Error(`Ollama 429: semua kunci AI sudah dicek satu per satu dan semuanya habis jatahnya${said ? ` (jawaban Ollama ${said})` : ''}`), { status: 429 });
 }
 
 export function keyStatus(now = Date.now()) {
@@ -138,7 +185,7 @@ export function keyStatus(now = Date.now()) {
         if (!key) return { slot, state: 'kosong', until: null };
 
         const hold = holdOf(key);
-        if (hold && hold.until > now) return { slot, state: hold.reason, until: new Date(hold.until).toISOString() };
+        if (hold && hold.until > now) return { slot, state: hold.reason, until: new Date(hold.until).toISOString(), status: hold.status ?? null, message: hold.message ?? '' };
 
         return { slot, state: index === active ? 'aktif' : 'siap', until: null };
     });
@@ -147,7 +194,9 @@ export function keyStatus(now = Date.now()) {
 export function resetKeyStates() {
     loaded = true;
     resting.clear();
-    current = 0;
+    pinned = -1;
+    lastUsed = -1;
+    lastFullRecheck = 0;
     announcedAllResting = false;
     persist();
 }
@@ -155,6 +204,8 @@ export function resetKeyStates() {
 export function reloadKeyStates() {
     loaded = false;
     resting.clear();
-    current = 0;
+    pinned = -1;
+    lastUsed = -1;
+    lastFullRecheck = 0;
     announcedAllResting = false;
 }

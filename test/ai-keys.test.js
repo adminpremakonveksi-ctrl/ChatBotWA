@@ -99,7 +99,7 @@ test('a short 429 without a usage-limit message rests the key for a minute, a us
 
     markKey(KEYS[0], 429, 'too many requests at once', now);
     assert.equal(pickKey(now + 1000).slot, 2);
-    assert.equal(pickKey(now + TRANSIENT_COOLDOWN_MS + 1000).slot, 2, 'sticky: the working key stays in use');
+    assert.equal(pickKey(now + TRANSIENT_COOLDOWN_MS + 1000).slot, 1, 'the first key is preferred again as soon as it is healthy');
 
     resetKeyStates();
     markKey(KEYS[0], 429, 'you have reached your weekly usage limit', now);
@@ -197,7 +197,7 @@ test('a restart remembers when each key rests until, and forgets the rest once i
     assert.equal(pickKey(now + 60000).slot, 2, 'key 1 is still resting a minute later');
     reloadKeyStates();
     assert.equal(keyStatus(now + 60000)[0].state, 'habis');
-    assert.equal(keyStatus(now + 31 * 60000)[0].state, 'siap', 'rested long enough');
+    assert.equal(keyStatus(now + 31 * 60000)[0].state, 'aktif', 'rested long enough: the first key takes over again');
 });
 
 test('the saved key state holds no key, only a fingerprint, and a replaced key starts fresh', () => {
@@ -315,7 +315,7 @@ test('the key cards show their state in words and colour, open the editor smooth
     const page = fs.readFileSync(new URL('../src/console.html', import.meta.url), 'utf8');
 
     for (const state of ['aktif', 'siap', 'habis', 'ditolak', 'kosong']) assert.match(page, new RegExp(`\.keyrow\[data-state="${state}"\]`));
-    assert.match(page, /const KEY_SHORT = \{ aktif: 'Sedang dipakai', siap: 'Cadangan', habis: 'Habis jatah', ditolak: 'Ditolak', kosong: 'Kosong' \}/);
+    assert.match(page, /const KEY_SHORT = \{ aktif: 'Sedang dipakai', siap: 'Cadangan', habis: 'Habis jatah', sibuk: 'Dibatasi sementara', ditolak: 'Ditolak', kosong: 'Kosong' \}/);
     assert.match(page, /function setKeyEditor\(slot, open\)[\s\S]{0,200}area\.inert = !open/);
     assert.match(page, /\.keyedit\[data-open="false"\] \{ grid-template-rows:0fr/);
     assert.match(page, /\.keyactions \.btn:active \{ transform:scale\(\.97\) \}/);
@@ -458,4 +458,117 @@ test('chats handed over because the AI failed come back to the bot on their own 
     assert.equal(recoverAiHandovers(), 1);
     assert.equal(loadConversation('toko', '6291@s.whatsapp.net').step, 'new');
     assert.equal(loadConversation('toko', '6292@s.whatsapp.net').step, 'handed_over', 'a chat the customer or CS asked for stays with CS');
+});
+
+test('an ordinary rate limit is never called spent quota, and what Ollama really said is kept and shown', async () => {
+    const { classifyRefusal } = await import('../src/ai-keys.js');
+
+    assert.equal(classifyRefusal(429, 'rate limit exceeded, slow down'), 'sibuk');
+    assert.equal(classifyRefusal(429, 'too many concurrent requests'), 'sibuk');
+    assert.equal(classifyRefusal(429, 'concurrent usage limit reached'), 'sibuk');
+    assert.equal(classifyRefusal(429, ''), 'sibuk');
+    assert.equal(classifyRefusal(429, 'you have reached your weekly usage limit, upgrade to continue'), 'habis');
+    assert.equal(classifyRefusal(402, ''), 'habis');
+    assert.equal(classifyRefusal(401, 'x'), 'ditolak');
+
+    useKeys(2);
+    const fetchImpl = scripted({ [KEYS[0]]: refusal(429, 'rate limit exceeded'), [KEYS[1]]: refusal(429, 'too many concurrent requests') });
+    await assert.rejects(call(fetchImpl), (error) => /jawaban Ollama 429: rate limit exceeded \| 429: too many concurrent requests/.test(error.message));
+
+    const [first, second] = keyStatus();
+    assert.equal(first.state, 'sibuk');
+    assert.equal(first.message, 'rate limit exceeded');
+    assert.equal(first.status, 429);
+    assert.equal(second.state, 'sibuk');
+    assert.ok(new Date(first.until).getTime() - Date.now() <= TRANSIENT_COOLDOWN_MS + 1000, 'a busy key rests about a minute, not half an hour');
+});
+
+test('the evidence survives a restart and the key card prints it', async () => {
+    useKeys(1);
+    markKey(KEYS[0], 429, 'you have reached your hourly usage limit');
+    reloadKeyStates();
+
+    const state = keyStatus()[0];
+    assert.equal(state.state, 'habis');
+    assert.equal(state.message, 'you have reached your hourly usage limit');
+
+    const fs = await import('node:fs');
+    const page = fs.readFileSync(new URL('../src/console.html', import.meta.url), 'utf8');
+    assert.ok(page.includes('jawaban Ollama:'));
+});
+
+const dynamic = (rules, calls = []) => async (url, options) => {
+    const key = bearer(options);
+    calls.push(KEYS.indexOf(key) + 1);
+
+    return rules[key]?.() ?? answer;
+};
+
+test('key 1 spent, key 2 used; key 2 spent too: every key is checked again and key 1 is used if it is back', async () => {
+    useKeys(2);
+    const calls = [];
+    let firstIsBack = false;
+    let secondIsSpent = false;
+    const fetchImpl = dynamic({
+        [KEYS[0]]: () => (firstIsBack ? answer : refusal(429, 'you have reached your hourly usage limit')),
+        [KEYS[1]]: () => (secondIsSpent ? refusal(429, 'you have reached your hourly usage limit') : answer),
+    }, calls);
+
+    await call(fetchImpl);
+    assert.deepEqual(calls, [1, 2], 'key 1 refused, key 2 answered');
+    assert.equal(keyStatus()[0].state, 'habis');
+
+    calls.length = 0;
+    firstIsBack = true;
+    secondIsSpent = true;
+    const result = await call(fetchImpl);
+
+    assert.deepEqual(result.answer, { ok: true });
+    assert.deepEqual(calls, [2, 1], 'key 2 is refused, then key 1 is checked again even though it was resting, and answers');
+    const [first, second] = keyStatus();
+    assert.equal(first.state, 'aktif', 'key 1 is the working key again');
+    assert.equal(second.state, 'habis');
+});
+
+test('the full re-check happens at most every thirty seconds and never marks everything busy for good', async () => {
+    useKeys(2);
+    const calls = [];
+    const fetchImpl = dynamic({
+        [KEYS[0]]: () => refusal(429, 'too many concurrent requests'),
+        [KEYS[1]]: () => refusal(429, 'too many concurrent requests'),
+    }, calls);
+
+    await assert.rejects(call(fetchImpl), /Ollama 429/);
+    assert.equal(calls.length, 2);
+
+    await assert.rejects(call(fetchImpl), /Ollama 429/);
+    assert.equal(calls.length, 2, 'inside thirty seconds nothing is asked again');
+
+    const { FULL_RECHECK_EVERY_MS } = await import('../src/ai-keys.js');
+
+    const real = Date.now;
+    Date.now = () => real() + FULL_RECHECK_EVERY_MS + 2000;
+    try {
+        const recovered = scripted({});
+        const result = await call(recovered);
+        assert.deepEqual(result.answer, { ok: true }, 'thirty seconds later the keys are asked again and one works');
+    } finally {
+        Date.now = real;
+    }
+
+    assert.equal(keyStatus()[0].state, 'aktif', 'the key that answered is released and is the working key again');
+    assert.notEqual(keyStatus().filter((k) => k.state === 'sibuk').length, 2, 'not every key stays marked busy');
+});
+
+test('a key the admin chose is kept until Ollama refuses it, then the order starts from key 1 again', async () => {
+    useKeys(3);
+    chooseKey(2);
+    assert.equal(pickKey().slot, 2);
+
+    const calls = [];
+    const fetchImpl = dynamic({ [KEYS[1]]: () => refusal(429, 'weekly usage limit reached') }, calls);
+    await call(fetchImpl);
+
+    assert.deepEqual(calls, [2, 1], 'the chosen key was refused, so key 1 answers');
+    assert.equal(pickKey().slot, 1);
 });
