@@ -304,7 +304,8 @@ export class Bot {
 
     async #deliver(sessionKey, transport, jid, conversation, text, classified, { actions, patch, inboxIds = [], retryable = false, retryAfterMs = 0, silent = '', unanswered = null }) {
         if (silent && !retryable && !actions.some((a) => a.type === 'handover')) {
-            actions = [...actions, { type: 'handover', reason: 'AI tidak dapat menjawab: ' + String(silent).slice(0, 160) }];
+            const held = /^balasan AI ditolak/.test(String(silent));
+            actions = [...actions, { type: 'handover', reason: `${held ? 'balasan AI ditahan penjaga' : 'AI tidak dapat menjawab'}: ${String(silent).slice(0, 160)}` }];
         }
         this.log.info(
             { jid, step: conversation.step, intent: classified.intent, product: classified.product, via: classified.source, next: patch.step ?? conversation.step },

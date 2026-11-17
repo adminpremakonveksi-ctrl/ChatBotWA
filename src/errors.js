@@ -26,6 +26,9 @@ const KIRIM = 'Kalau terus berulang, tekan "Salin teks" dan kirim ke developer.'
 const DISK = 'Windows menolak menulis ke disk. 1) Cek ruang disk PC (kosongkan file besar dan Recycle Bin). 2) Pastikan folder bot tidak dibuka program lain. 3) Lalu ' + MULAI + '.';
 
 export const GUIDE = [
+    { match: /Ollama lokal tidak menjawab/i, level: 'tindak',
+        meaning: 'AI lokal (Ollama di PC ini) tidak menjawab, jadi bot diam untuk pesan pelanggan. Biasanya aplikasi Ollama belum menyala (misalnya setelah komputer dihidupkan ulang).',
+        todo: '1) Klik Update ChatBot Prema: update menyalakan Ollama dan memeriksanya sampai bisa menjawab. 2) Atau buka aplikasi Ollama dari menu Start. 3) Pesan pelanggan menunggu dan dicoba lagi sendiri selama 15 menit. 4) Sementara itu, balas pelanggan lewat WhatsApp Business di HP.' },
     { match: /belum versi terbaru/i, level: 'tindak', push: false,
         meaning: 'Ada versi bot yang lebih baru di GitHub.',
         todo: `1) ${MULAI[0].toUpperCase()}${MULAI.slice(1)}. 2) Pembaruan terpasang otomatis; data dan chat tidak hilang.` },
@@ -98,9 +101,15 @@ export const GUIDE = [
     { match: /Ollama 401|Ollama 403|unauthori[sz]ed/i, level: 'tindak',
         meaning: 'Kunci AI ditolak (salah atau sudah tidak berlaku).',
         todo: '1) Buka Atur AI. 2) Isi ulang kunci Ollama yang benar. 3) Simpan.' },
+    { match: /penanda AI lokal dari update/i, level: 'cek',
+        meaning: 'Update sudah menyiapkan AI lokal, tetapi bot tidak bisa memakai penandanya, jadi pengaturan AI tidak diubah.',
+        todo: '1) Klik Update ChatBot Prema sekali lagi. 2) Atau isi sendiri di Atur AI > Model dan koneksi: alamat http://127.0.0.1:11434 dan model llama3.2:3b, lalu Simpan.' },
     { match: /Ollama 402|usage credits|payment required/i, level: 'tindak',
-        meaning: 'Ollama meminta tambah kredit atau langganan (kode 402): jatah akun AI habis.',
-        todo: '1) Buka Atur AI: bot otomatis pindah ke kunci berikutnya kalau ada. 2) Tambah kunci lain, tambah kredit, atau upgrade di ollama.com/plans. 3) Sementara itu, balas pelanggan lewat WhatsApp Business di HP.' },
+        meaning: 'Ollama menjawab 402: model tidak tersedia dengan paket atau kredit akun saat ini. Ini bisa terjadi pada kunci baru dan tidak membuktikan jatah pernah dipakai. Membuat kunci baru tidak mengubah hak akses akun.',
+        todo: '1) Buka ollama.com/settings dan tambah usage credits (bayar sesuai pemakaian, tanpa langganan). 2) Kembali ke Atur AI, tekan Tes semua kunci: kunci yang sudah berkredit langsung dipakai lagi. 3) Atau jalankan Ollama lokal di PC (gratis): isi alamat di bagian Model dan koneksi. 4) Sementara itu, balas pelanggan lewat WhatsApp Business di HP.' },
+    { match: /Ollama 410|was retired on|sudah dipensiunkan/i, level: 'tindak',
+        meaning: 'Model AI yang dipakai sudah dipensiunkan Ollama (kode 410), jadi tidak bisa dipanggil lagi.',
+        todo: '1) Buka Atur AI > Model dan koneksi. 2) Ganti nama model dengan yang masih ada (Ollama menyebut penggantinya di pesan error, mis. glm-5.3-flash:cloud). 3) Tekan Tes untuk memastikan.' },
     { match: /Ollama 429|rate.?limit|too many requests|batas pemakaian/i, level: 'cek',
         meaning: 'Jatah pemakaian AI habis untuk sementara. Bot diam sampai jatahnya pulih.',
         todo: '1) Tunggu; jatah pulih sendiri. 2) Kalau sering, ganti atau upgrade akun AI di Atur AI.' },

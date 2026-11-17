@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { config } from './config.js';
 import { getSetting, setSetting } from './db.js';
 import { healed } from './heal-log.js';
+import { isLocalHost } from './local-ai.js';
 import { logger } from './logger.js';
 
 export const MAX_KEYS = 4;
@@ -77,7 +78,7 @@ const firstUsable = (slots, now, { skip = new Set(), ignoreRest = false } = {}) 
 export function pickKey(now = Date.now(), { skip = new Set(), ignoreRest = false } = {}) {
     load();
     const slots = keySlots();
-    if (!slots.some(Boolean)) return { slot: 0, key: '' };
+    if (!slots.some(Boolean) || isLocalHost()) return { slot: 0, key: '' };
 
     const index = firstUsable(slots, now, { skip, ignoreRest });
     if (index < 0) return null;

@@ -6,6 +6,36 @@ export const KEY_TEST_TIMEOUT_MS = 20000;
 
 const verdict = (slot, reason, message, advice, extra = {}) => ({ slot, ok: reason === 'ok', reason, message, advice, ...extra });
 
+const EXTRA_TIMEOUT_MS = 10000;
+const clip = (value) => String(value ?? '').replace(/\s+/g, ' ').slice(0, 220);
+
+async function viaOpenAiPath(fetchImpl, key) {
+    try {
+        const response = await fetchImpl(`${config.ollama.host}/v1/chat/completions`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+            signal: AbortSignal.timeout(EXTRA_TIMEOUT_MS),
+            body: JSON.stringify({ model: config.ollama.model, max_tokens: 4, messages: [{ role: 'user', content: 'Balas satu kata: ok' }] }),
+        });
+        const body = await response.json().catch(() => ({}));
+
+        return { status: response.status, ok: response.ok, said: clip(body.error?.message ?? body.error ?? '') };
+    } catch (error) {
+        return { status: 0, ok: false, said: clip(error.message) };
+    }
+}
+
+async function readBalance(fetchImpl, key) {
+    try {
+        const response = await fetchImpl(`${config.ollama.host}/api/balance`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(EXTRA_TIMEOUT_MS) });
+        const text = await response.text().catch(() => '');
+
+        return response.ok ? clip(text) : `tidak bisa dibaca (${response.status})`;
+    } catch (error) {
+        return `tidak bisa dibaca (${clip(error.message)})`;
+    }
+}
+
 export async function testKey(slot, { fetchImpl = fetch, timeoutMs = KEY_TEST_TIMEOUT_MS } = {}) {
     const number = Number(slot);
     const key = Number.isInteger(number) ? keySlots()[number - 1] : '';
@@ -48,7 +78,17 @@ export async function testKey(slot, { fetchImpl = fetch, timeoutMs = KEY_TEST_TI
     }
 
     if (reason === 'habis') {
-        return verdict(number, 'habis', `Kunci ${number} habis jatah atau kreditnya. ${said}`, 'Tambah kredit atau upgrade akun di ollama.com/plans, atau tunggu jatahnya pulih. Kalau kunci lain berasal dari akun yang sama, kemungkinan jatahnya ikut habis.', { status: response.status, detail });
+        const [compat, balance] = response.status === 402 ? await Promise.all([viaOpenAiPath(fetchImpl, key), readBalance(fetchImpl, key)]) : [null, null];
+        const extra = compat ? ` Jalur /v1 (cara Ollama di halaman kunci): ${compat.ok ? 'BERHASIL' : `${compat.status || 'gagal'} ${compat.said}`}. Saldo menurut Ollama: ${balance}.` : '';
+        const advice = compat?.ok
+            ? 'Jalur /v1 menjawab sedangkan jalur /api/chat yang dipakai bot ditolak. Kirim tulisan ini ke developer: bot perlu pindah ke jalur /v1.'
+            : response.status === 402
+                ? 'Cek akses model, paket, dan usage credits di ollama.com/settings. Kunci baru tidak otomatis mendapat kredit baru; kunci dari akun yang sama memakai hak akses akun yang sama. Pilih model yang termasuk paket atau tambah kredit bila diperlukan, lalu tes lagi.'
+                : 'Tambah kredit atau upgrade akun di ollama.com/plans, atau tunggu jatahnya pulih. Kalau kunci lain berasal dari akun yang sama, kemungkinan jatahnya ikut habis.';
+
+        const explanation = response.status === 402 ? 'akun tidak dapat mengakses model dengan paket atau kredit saat ini; ini tidak membuktikan kuncinya pernah dipakai' : 'habis jatah atau kreditnya';
+
+        return verdict(number, 'habis', `Kunci ${number}: ${explanation}. ${said}.${extra}`, advice, { status: response.status, detail, compat, balance });
     }
 
     if (!refusal) {

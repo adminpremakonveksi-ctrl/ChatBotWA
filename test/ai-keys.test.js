@@ -410,6 +410,23 @@ test('Ollama 402 (credits used up) moves to the next key like a spent quota does
     assert.deepEqual(calls, [KEYS[1]], 'the exhausted key is not asked again');
 });
 
+test('a newly replaced third key is tried immediately after two 402 refusals despite the old third key rest mark', async () => {
+    useKeys(3);
+    markKey(KEYS[2], 402, 'Add usage credits');
+    const replacement = 'replacement-third-key-00003';
+    updateAiSettings({ key3: replacement });
+    const calls = [];
+    const fetchImpl = scripted({ [KEYS[0]]: refusal(402, 'model not included in Free plan'), [KEYS[1]]: refusal(402, 'Add usage credits') }, calls);
+
+    assert.deepEqual((await call(fetchImpl)).answer, { ok: true });
+    assert.deepEqual(calls, [KEYS[0], KEYS[1], replacement]);
+    assert.equal(keyStatus()[2].state, 'aktif');
+    calls.length = 0;
+    reloadKeyStates();
+    await call(fetchImpl);
+    assert.deepEqual(calls, [replacement]);
+});
+
 test('when every key answers 402 the message waits and retries instead of being handed to CS', async () => {
     useKeys(2);
     const fetchImpl = scripted({ [KEYS[0]]: refusal(402, 'Add usage credits'), [KEYS[1]]: refusal(402, 'Add usage credits') });

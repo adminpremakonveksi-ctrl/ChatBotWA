@@ -25,8 +25,10 @@ import { aiSettings, listOllamaModels, loadAiSettings, updateAiSettings } from '
 import { classifyWithOllama } from './bot/classify-ollama.js';
 import { testKey } from './ai-key-test.js';
 import { startAiRecovery } from './ai-recovery.js';
+import { applyLocalAiMarker } from './local-ai.js';
 import { startAlerts } from './alerts.js';
 import { errorSummary } from './error-summary.js';
+import { guideOf } from './errors.js';
 import { listHealed } from './heal-log.js';
 import { backup, buildRecap, listBackups, restoreContent, sendTestRecap, startMaintenance } from './maintenance.js';
 import { startUpdateCheck, updateStatus } from './update-check.js';
@@ -622,7 +624,9 @@ app.use((error, req, res, next) => {
     if (status >= 500) logger.error({ err: error.message, stack: error.stack, path: req.originalUrl, method: req.method }, 'request gagal');
     else logger.info({ err: error.message, path: req.originalUrl, status }, 'request ditolak');
 
-    res.status(status).json({ error: message, detail });
+    const guide = guideOf(message, {});
+
+    res.status(status).json({ error: message, detail, guide: guide.known ? guide : undefined });
 });
 
 
@@ -632,6 +636,7 @@ async function main() {
     describeDatabase();
     loadSettings();
     loadAiSettings();
+    await applyLocalAiMarker();
     const released = releaseAutoHandovers();
     if (released.length) logger.info({ chat: released.length }, 'chat dikembalikan ke bot: yang dikira CS ternyata pesan otomatis');
 

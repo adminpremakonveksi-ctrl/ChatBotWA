@@ -743,6 +743,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
 
           <div class="card">
             <header class="aihead"><span class="aistep" aria-hidden="true">1</span><div style="flex:1"><h3>Kunci API</h3><p class="small muted">Sampai 4 kunci dari ollama.com → Settings → Keys, dipakai berurutan: kunci 1 dulu, kalau habis pindah ke kunci 2, dan seterusnya. Kalau semuanya habis, bot mengecek ulang semua kunci, dan memakai kunci bernomor paling kecil yang sudah pulih. Kosongkan kolom kalau tidak diubah.</p></div><button type="button" class="btn sm" id="aiTestAll" title="Kirim satu permintaan kecil ke tiap kunci">Tes semua kunci</button></header>
+          <div class="who-banner bot hidden" id="aiLocalNote" style="border-radius:12px;margin-bottom:10px"><b>AI lokal</b><span>Bot memakai Ollama di PC ini (gratis, tanpa kunci). Kunci di bawah tidak dipakai selama alamat Ollama diisi. Kosongkan alamat di bagian Model dan koneksi untuk kembali ke Ollama Cloud.</span></div>
           <div class="keylist" aria-live="polite">
             <div class="keyrow" data-key-row="1" data-state="kosong">
               <span class="keynum" aria-hidden="true">1</span>
@@ -816,8 +817,8 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           <div class="card">
             <header class="aihead"><span class="aistep" aria-hidden="true">2</span><div><h3>Model dan koneksi</h3><p class="small muted">Biarkan alamat kosong untuk Ollama Cloud.</p></div></header>
             <div class="aigrid">
-              <div class="aifield"><label for="aiModel">Model<small>Paket gratis Ollama Cloud: gemma4:31b (cepat) atau gpt-oss:20b.</small></label><input class="f" id="aiModel" name="aiModel" list="aiModels" placeholder="gemma4:31b"><datalist id="aiModels"></datalist></div>
-              <div class="aifield"><label for="aiHost">Alamat Ollama<small>Ollama yang dipasang sendiri: http://localhost:11434</small></label><input class="f" id="aiHost" name="aiHost" placeholder="https://ollama.com"></div>
+              <div class="aifield"><label for="aiModel">Model<small>Model cloud Ollama memakai kredit pemakaian. Tes 15 Nov 2026: gemma4:31b, gpt-oss:20b, gpt-oss:120b dan glm-5.3-flash semuanya meminta kredit walau akunnya baru. Model lama sudah dipensiunkan Ollama, jadi pakai tombol Tes untuk memastikan.</small></label><input class="f" id="aiModel" name="aiModel" list="aiModels" placeholder="gemma4:31b"><datalist id="aiModels"></datalist></div>
+              <div class="aifield"><label for="aiHost">Alamat Ollama<small>Kosong = Ollama Cloud (memakai kunci). Isi http://127.0.0.1:11434 untuk AI lokal gratis di PC ini: Update ChatBot Prema memasangnya dan mengisi kolom ini sendiri.</small></label><input class="f" id="aiHost" name="aiHost" placeholder="https://ollama.com"></div>
             </div>
             <div class="row" style="margin-top:12px;gap:10px"><button type="button" class="btn" id="aiTest">Tes koneksi</button></div>
             <div class="small" id="aiTestOut" style="margin-top:10px" aria-live="polite"></div>
@@ -839,6 +840,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
               <div class="aifield"><label for="aiTotal">Seluruh bot<small>Panggilan AI per menit (melindungi kuota dari spam).</small></label><div class="aiunit"><input class="f" type="number" id="aiTotal" name="aiTotal" min="1" max="1000"><span>per menit</span></div></div>
               <div class="aifield"><label for="aiTimeout">Batas waktu jawaban<small>Lewat dari ini bot diam untuk pesan itu. Naikkan kalau internet atau AI-nya lambat.</small></label><div class="aiunit"><input class="f" type="number" id="aiTimeout" name="aiTimeout" min="10" max="180"><span>detik</span></div></div>
             </div>
+            <label class="lb lb-check"><input type="checkbox" id="aiRewrite" name="aiRewrite"><span>Boleh satu panggilan AI tambahan kalau balasannya ditahan penjaga<small>Bawaan mati: satu pesan pelanggan = satu panggilan AI, supaya cepat dan hemat (penting untuk AI lokal di CPU). Kalau dinyalakan, balasan yang ditahan penjaga (harga, angka, link di luar data) atau JSON rusak diminta ditulis ulang sekali. Kalau mati, pesan seperti itu diserahkan ke CS dengan alasan "balasan AI ditahan penjaga".</small></span></label>
             <label class="lb lb-check"><input type="checkbox" id="aiTrim" name="aiTrim"><span>Hemat token: kirim hanya info toko dan tanya-jawab yang berkaitan dengan pesan pelanggan<small>Prompt jadi sekitar sepertiga lebih pendek, jadi jatah kunci AI lebih awet. Kalau AI merasa datanya kurang, ia otomatis diulang dengan data lengkap. Matikan kalau jawaban terasa kurang lengkap.</small></span></label>
           </div>
 
@@ -1019,7 +1021,7 @@ const api = async (url, options = {}) => {
   const body = await r.json().catch(() => ({}));
   if (!r.ok) {
     const err = new Error(body.error || r.statusText);
-    showError({ source: 'bot (server)', message: err.message, detail: { method: options.method || 'GET', path: url, status: r.status, ...(body.detail || {}) } });
+    showError({ source: 'bot (server)', message: err.message, guide: body.guide, detail: { method: options.method || 'GET', path: url, status: r.status, ...(body.detail || {}) } });
     err.shown = true; throw err;
   }
   return body;
@@ -2159,6 +2161,7 @@ function renderAi(ai) {
     $(`[data-key-edit="${k.slot}"]`).classList.toggle('hidden', empty || editing);
     $(`[data-key-remove]:is([data-key-remove="${KEY_FIELDS[k.slot - 1]}"])`).classList.toggle('hidden', k.source !== 'pengaturan');
   }
+  $('#aiLocalNote').classList.toggle('hidden', !ai.local);
   $('#aiPromptState').textContent = ai.promptsChanged || ai.chatPromptChanged ? '· instruksi diubah tim' : '· bawaan';
   if (!document.activeElement?.closest('#aiForm')) {
     $('#aiForm [name=aiModel]').value = ai.model || '';
@@ -2170,13 +2173,14 @@ function renderAi(ai) {
     $('#aiForm [name=aiTimeout]').value = ai.timeoutSeconds ?? '';
     $('#aiForm [name=aiKeyCooldown]').value = ai.keyCooldownMinutes ?? '';
     $('#aiForm [name=aiTrim]').checked = ai.trimKnowledge !== false;
+    $('#aiForm [name=aiRewrite]').checked = ai.rewrite === true;
   }
 }
 async function loadAi() { renderAi(await api('/ai')); }
 $('#aiForm').addEventListener('input', () => setAiDirty(true));
 $('#aiForm').onsubmit = async (e) => {
   e.preventDefault();
-  const f = e.target, body = { model: f.aiModel.value, host: f.aiHost.value, chatPrompt: f.aiChatPrompt.value, chatExamples: f.aiChatExamples.value, perCustomer: f.aiPerCustomer.value, total: f.aiTotal.value, timeoutSeconds: f.aiTimeout.value, keyCooldownMinutes: f.aiKeyCooldown.value, trimKnowledge: f.aiTrim.checked };
+  const f = e.target, body = { model: f.aiModel.value, host: f.aiHost.value, chatPrompt: f.aiChatPrompt.value, chatExamples: f.aiChatExamples.value, perCustomer: f.aiPerCustomer.value, total: f.aiTotal.value, timeoutSeconds: f.aiTimeout.value, keyCooldownMinutes: f.aiKeyCooldown.value, trimKnowledge: f.aiTrim.checked, rewrite: f.aiRewrite.checked };
   ['key', 'key2', 'key3', 'key4'].forEach((name, index) => { if (f[`aiKey${index + 1}`].value.trim()) body[name] = f[`aiKey${index + 1}`].value; });
   try { const saved = await api('/ai', { method:'PUT', body: JSON.stringify(body) }); keyEditing.clear(); setAiDirty(false); renderAi(saved); [1, 2, 3, 4].forEach((n) => { f[`aiKey${n}`].value = ''; }); toast('Pengaturan AI tersimpan dan langsung berlaku'); loadStatus(); }
   catch (err) {                                 }

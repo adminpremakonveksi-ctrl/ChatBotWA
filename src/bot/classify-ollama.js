@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { MAX_KEYS, allRestingError, confirmKey, fullRecheckDue, hasKeys, markKey, noteCheckedAll, pickKey } from '../ai-keys.js';
 import { healed } from '../heal-log.js';
+import { isLocalHost } from '../local-ai.js';
 import { config } from '../config.js';
 import { normaliseResult } from './intents.js';
 import { productKeys } from './products.js';
@@ -28,6 +29,9 @@ async function post(fetchImpl, options, slot) {
     try {
         return await fetchImpl(`${config.ollama.host}/api/chat`, options);
     } catch (error) {
+        if (isLocalHost() && !/timeout|timed? ?out|abort/i.test(error.name + error.message)) {
+            error.message = `Ollama lokal tidak menjawab (${config.ollama.host}): ${error.message}`;
+        }
         lastCall = { ok: false, at: new Date().toISOString(), ms: Date.now() - started, error: error.message, slot };
         throw error;
     }
@@ -41,6 +45,7 @@ export async function ollamaJson({ system, user, schema, temperature = 0, messag
         stream: false,
         think: false,
         format: z.toJSONSchema(schema),
+        ...(isLocalHost() ? { keep_alive: '30m' } : {}),
         options: { temperature, num_ctx: config.ollama.numCtx },
         messages: [
             { role: 'system', content: `${system}\n\nJawab HANYA dengan satu objek JSON sesuai skema.` },

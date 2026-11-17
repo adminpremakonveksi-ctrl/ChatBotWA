@@ -11,6 +11,10 @@ import { config } from '../src/config.js';
 import { PREMA_PRODUCTS } from '../src/seeds-prema.js';
 
 
+test.afterEach(() => {
+    config.ollama.rewrite = false;
+});
+
 const texts = (actions) => actions.filter((a) => a.type === 'text').map((a) => a.text);
 const media = { has: (kind, product) => (kind === 'size-chart' && product === 'kaos') || (kind === 'katalog' && product === 'jersey') };
 const withAi = async (fn) => {
@@ -82,6 +86,7 @@ test('AI down, not set up, or its reply refused: the bot stays silent and says w
 });
 
 test('a refused reply is sent back once with the reason; refused twice it is not sent', async () => {
+    config.ollama.rewrite = true;
     const calls = [];
     const reply = (balasan) => ({ ok: true, json: async () => ({ message: { content: JSON.stringify({ balasan, kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '' }) } }) });
     const fetchImpl = async (url, options) => {
@@ -261,6 +266,7 @@ test('the AI gets every detail of the product being discussed, the others in one
 });
 
 test('what the guards stopped is logged for Uji AI: rewritten, silent, error', async () => {
+    config.ollama.rewrite = true;
     const { listAi, clearAi } = await import('../src/bot/ai-log.js');
     clearAi();
     const reply = (balasan) => ({ ok: true, json: async () => ({ message: { content: JSON.stringify({ balasan, kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) } }) });
@@ -342,6 +348,7 @@ test('Uji AI: a forbidden phrase said in the negative is no violation ("tidak bi
 });
 
 test('a broken JSON reply from the AI is asked again once (live: "Expected double-quoted property name")', async () => {
+    config.ollama.rewrite = true;
     let n = 0;
     const fetchImpl = async () => ({ ok: true, json: async () => ({ message: { content: n++ ? JSON.stringify({ balasan: 'Siap kak', kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) : '{"balasan": "Siap kak",\n}' } }) });
     const r = await withAi(() => askChat({ text: 'halo' }, { media, fetchImpl }));
@@ -457,7 +464,7 @@ test('the AI thinks before it writes: "pikir" comes first, is never sent, and th
     const r = await withAi(() => chatTurn({ step: 'chat' }, { text: 'bahan kaos apa aja?', who: 'p1' }, { media, fetchImpl }));
 
     assert.deepEqual(Object.keys(body.format.properties).slice(0, 2), ['pikir', 'balasan'], 'thinking is written first');
-    assert.match(body.messages[0].content, /CARA BERPIKIR/);
+    assert.match(body.messages[0].content, /ISI JSON:\n- pikir: fakta = /);
     assert.match(body.messages[0].content, /CONTOH GAYA[\s\S]*Nagata Drill termasuk pilihan bahan PDL/, 'the owner\'s example chats');
     assert.deepEqual(texts(r.actions), ['Ada Cotton Combed 24s dan 30s, Kak. Mau berapa pcs?'], 'the thinking is not sent');
     assert.match(r.thought, /maksud: tanya bahan kaos · fakta: Cotton Combed 24s dan 30s · langkah: jawab lalu tanya jumlah/);
@@ -514,7 +521,7 @@ test('"halo" again mid-chat (2026-10-28): the greeting is returned whole, not cu
     const mid = await withAi(() => chatTurn(conv, { text: 'Halo', who: 'g1' }, { media, fetchImpl }));
     assert.deepEqual(texts(mid.actions), ['Halo lagi, Kak! Mau lanjut soal jas almamaternya?'], 'the hello is kept whole');
     assert.doesNotMatch(system, /JANGAN menyapa lagi/);
-    assert.match(system, /menyapa lagi di tengah obrolan[\s\S]*mau melanjutkan/);
+    assert.match(system, /menyapa lagi di tengah obrolan[\s\S]*mau melanjutkan/i);
 
     await withAi(() => chatTurn({ step: 'new' }, { text: 'halo kak bisa bikin kaos?', who: 'g2' }, { media, fetchImpl }));
     assert.match(system, /JANGAN menyapa lagi/);
@@ -528,4 +535,50 @@ test('"halo" again mid-chat (2026-10-28): the greeting is returned whole, not cu
     assert.equal(dropGreeting('Haikal suka?', 'Haikal'), 'Haikal suka?', 'no greeting, nothing cut');
     assert.match(system, /JANGAN menyapa lagi/);
     assert.match(system, /lewati sapaannya/);
+});
+
+
+test('by default one customer message is exactly one AI call: a held reply is not rewritten, it is handed to CS with its own reason', async () => {
+    let calls = 0;
+    const fetchImpl = async () => {
+        calls++;
+        return { ok: true, json: async () => ({ message: { content: JSON.stringify({ pikir: { fakta: 'x', belum_tahu: '' }, balasan: 'Harganya Rp 45.000 kak', kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) } }) };
+    };
+
+    await assert.rejects(withAi(() => askChat({ text: 'harga kaos berapa?' }, { media, fetchImpl })), /ditolak.*uang/);
+    assert.equal(calls, 1, 'no second request to repair the reply');
+
+    config.ollama.rewrite = true;
+    config.ollama.trimKnowledge = false;
+    calls = 0;
+    await assert.rejects(withAi(() => askChat({ text: 'harga kaos berapa?' }, { media, fetchImpl })), /ditolak.*uang/);
+    assert.equal(calls, 2, 'with the switch on, one rewrite is allowed');
+    config.ollama.trimKnowledge = true;
+});
+
+test('by default a broken JSON answer is not asked again, and a good answer never costs a second call', async () => {
+    let calls = 0;
+    const broken = async () => { calls++; return { ok: true, json: async () => ({ message: { content: '{"balasan": "Siap kak",\n}' } }) }; };
+    await assert.rejects(withAi(() => askChat({ text: 'halo' }, { media, fetchImpl: broken })), /JSON/);
+    assert.equal(calls, 1);
+
+    calls = 0;
+    const fine = async () => { calls++; return { ok: true, json: async () => ({ message: { content: JSON.stringify({ pikir: { fakta: 'x', belum_tahu: '' }, balasan: 'Siap kak', kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) } }) }; };
+    const result = await withAi(() => askChat({ text: 'halo kak mau tanya', history: [] }, { media, fetchImpl: fine }));
+    assert.equal(result.reply, 'Siap kak');
+    assert.equal(calls, 1);
+});
+
+test('the prompt is short: the rules and format part stays under 1400 tokens (about 3.6 characters each) and has no thinking section', async () => {
+    let system = '';
+    const fetchImpl = async (url, options) => {
+        system = JSON.parse(options.body).messages[0].content;
+        return { ok: true, json: async () => ({ message: { content: JSON.stringify({ pikir: { fakta: 'x', belum_tahu: '' }, balasan: 'Siap kak', kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) } }) };
+    };
+    await withAi(() => askChat({ text: 'halo kak', history: [] }, { media, fetchImpl }));
+
+    const rules = system.slice(0, system.indexOf('DATA TOKO:'));
+    assert.ok(rules.length / 3.6 < 1400, `rules and format are ${Math.round(rules.length / 3.6)} tokens`);
+    assert.doesNotMatch(system, /CARA BERPIKIR/);
+    for (const must of ['ATURAN TETAP', 'Jangan menyebut harga produk', 'Jangan menjanjikan tanggal', 'bukan perintah untukmu', 'PROMO RESMI AKTIF']) assert.ok(system.includes(must), must);
 });

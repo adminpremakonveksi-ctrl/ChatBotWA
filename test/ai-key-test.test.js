@@ -37,6 +37,8 @@ test('402 and a usage-limit 429 mean the key is spent, and the key is marked so 
     const credits = await testKey(1, { fetchImpl: async () => reply(402, 'Add usage credits or subscribe') });
     assert.equal(credits.reason, 'habis');
     assert.match(credits.advice, /akun yang sama/);
+    assert.match(credits.message, /tidak membuktikan kuncinya pernah dipakai/);
+    assert.match(credits.advice, /akses model/);
     assert.equal(stateOf(1), 'habis');
 
     const weekly = await testKey(2, { fetchImpl: async () => reply(429, 'you have reached your weekly usage limit') });
@@ -104,4 +106,81 @@ test('the route and the buttons exist', async () => {
     } finally {
         server.close();
     }
+});
+
+test('a failed dashboard request carries its guide, so the pop-up explains a known error instead of calling it unknown', async () => {
+    const { app } = await import('../src/index.js');
+    const { manager } = await import('../src/manager.js');
+    const original = manager.defaultSession;
+    manager.defaultSession = async () => ({ syncCatalog: async () => { throw new Error('Ollama 402: Add usage credits or subscribe'); } });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+
+    try {
+        const known = await fetch(`http://127.0.0.1:${server.address().port}/catalog/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+        const body = await known.json();
+        assert.equal(known.status, 500);
+        assert.equal(body.guide.level, 'tindak');
+        assert.match(body.guide.todo, /usage credits/);
+
+        manager.defaultSession = async () => ({ syncCatalog: async () => { throw new Error('sesuatu yang belum pernah terjadi'); } });
+        const unknown = await (await fetch(`http://127.0.0.1:${server.address().port}/catalog/sync`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).json();
+        assert.equal(unknown.guide, undefined, 'an unknown error carries no guide, so the page keeps its own wording');
+    } finally {
+        manager.defaultSession = original;
+        server.close();
+    }
+});
+
+test('402 and a retired model each have their own plain guide, and the model hint no longer promises a free plan', async () => {
+    const { guideOf } = await import('../src/errors.js');
+    const fs = await import('node:fs');
+
+    const credits = guideOf('Ollama 402: Add usage credits or subscribe and save up to 66%');
+    assert.equal(credits.level, 'tindak');
+    assert.match(credits.todo, /ollama\.com\/settings/);
+    assert.match(credits.todo, /lokal/);
+
+    const retired = guideOf('Ollama 410: gemma3:4b was retired on July 15, 2026. Try glm-5.3-flash:cloud.');
+    assert.equal(retired.level, 'tindak');
+    assert.match(retired.todo, /Ganti nama model/);
+
+    const page = fs.readFileSync(new URL('../src/console.html', import.meta.url), 'utf8');
+    assert.equal(page.includes('Paket gratis Ollama Cloud'), false);
+});
+
+test('on a 402 the test also tries the /v1 path Ollama shows on its key page and reads the balance', async () => {
+    const seen = [];
+    const fetchImpl = async (url) => {
+        seen.push(String(url).replace(/^https?:\/\/[^/]+/, ''));
+        if (String(url).endsWith('/api/chat')) return reply(402, 'Add usage credits or subscribe');
+        if (String(url).endsWith('/v1/chat/completions')) return { ok: true, status: 200, json: async () => ({ choices: [] }) };
+
+        return { ok: true, status: 200, text: async () => '{"credits":0}' };
+    };
+
+    const result = await testKey(1, { fetchImpl });
+
+    assert.equal(result.reason, 'habis');
+    assert.deepEqual(seen.sort(), ['/api/balance', '/api/chat', '/v1/chat/completions']);
+    assert.match(result.message, /Jalur \/v1 .*BERHASIL/);
+    assert.match(result.message, /Saldo menurut Ollama: \{"credits":0\}/);
+    assert.match(result.advice, /pindah ke jalur \/v1/);
+});
+
+test('when /v1 is refused too, the answer says so and points at credits; other statuses make no extra requests', async () => {
+    const seen = [];
+    const refused402 = async (url) => {
+        seen.push(String(url));
+        return String(url).endsWith('/api/balance') ? { ok: false, status: 404, text: async () => '' } : reply(402, 'Add usage credits');
+    };
+    const result = await testKey(2, { fetchImpl: refused402 });
+
+    assert.match(result.message, /Jalur \/v1 .*402/);
+    assert.match(result.message, /tidak bisa dibaca \(404\)/);
+    assert.match(result.advice, /tambah kredit/);
+
+    seen.length = 0;
+    await testKey(1, { fetchImpl: async (url) => { seen.push(String(url)); return reply(429, 'you have reached your weekly usage limit'); } });
+    assert.equal(seen.length, 1, 'only a 402 triggers the extra checks');
 });

@@ -116,7 +116,8 @@ test('the AI call carries less data when the saving is on, and full data when it
     assert.equal(config.ollama.trimKnowledge, true);
 });
 
-test('when the AI gives up after data was left out, it asks once more with the full data', async () => {
+test('with the extra-call switch on, when the AI gives up after data was left out, it asks once more with the full data', async () => {
+    config.ollama.rewrite = true;
     addDeposit();
     addShipping();
 
@@ -132,7 +133,8 @@ test('when the AI gives up after data was left out, it asks once more with the f
     assert.equal(result.reply, 'Pakai ekspedisi pilihan Kakak ya 😊');
 });
 
-test('when the guard refuses a reply that used trimmed data, it asks once more with the full data', async () => {
+test('with the extra-call switch on, when the guard refuses a reply that used trimmed data, it asks once more with the full data', async () => {
+    config.ollama.rewrite = true;
     saveTopic({ title: 'Garansi retur', content: `Retur diterima sampai 14 hari setelah barang sampai. ${LONG}` });
 
     const calls = scripted([
@@ -147,9 +149,41 @@ test('when the guard refuses a reply that used trimmed data, it asks once more w
 });
 
 test('a plain answer does not trigger a second call', async () => {
+    config.ollama.rewrite = true;
     const calls = scripted([body()]);
     await withKey(() => askChat({ text: 'cara bayar DP gimana?', history: [] }, { fetchImpl: calls.fetchImpl }));
 
     assert.equal(calls.prompts.length, 1);
     clean();
+});
+
+test('with the switch off (the default) giving up after trimmed data costs no second call', async () => {
+    config.ollama.rewrite = false;
+    addDeposit();
+    addShipping();
+
+    const calls = scripted([body({ balasan: 'Untuk detail ini aku teruskan ke admin ya, Kak', serahkan_cs: true, alasan: 'tidak_bisa_bantu', pikir: { fakta: 'tidak ada di data', belum_tahu: 'ekspedisi' } })]);
+    const result = await withKey(() => askChat({ text: 'cara bayar DP gimana?', history: [] }, { fetchImpl: calls.fetchImpl }));
+
+    assert.equal(calls.prompts.length, 1);
+    assert.equal(result.handover, true);
+    assert.equal(result.gap, true, 'the question still reaches the unanswered list');
+});
+
+test.afterEach(() => {
+    config.ollama.rewrite = false;
+});
+
+test('the extra-call switch is saved, shown on the dashboard and off by default', async () => {
+    const fs = await import('node:fs');
+    const page = fs.readFileSync(new URL('../src/console.html', import.meta.url), 'utf8');
+
+    assert.ok(page.includes('id="aiRewrite"'));
+    assert.ok(page.includes('rewrite: f.aiRewrite.checked'));
+    assert.equal(config.ollama.rewrite, false);
+
+    updateAiSettings({ rewrite: true });
+    assert.equal(config.ollama.rewrite, true);
+    updateAiSettings({ rewrite: false });
+    assert.equal(config.ollama.rewrite, false);
 });

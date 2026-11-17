@@ -58,6 +58,8 @@ export const config = {
         jerseyPromo: text('JERSEY_PROMO_TEXT').replace(/\\n/g, '\n'),
     },
 
+    localAiMarker: process.env.LOCAL_AI_MARKER ? path.resolve(process.env.LOCAL_AI_MARKER) : path.join(root, 'data', 'local-ai.json'),
+
     maintenance: {
         backupDir: process.env.BACKUP_DIR
             ? path.resolve(process.env.BACKUP_DIR)
@@ -86,5 +88,6 @@ export const config = {
         model: text('OLLAMA_MODEL', 'gemma4:31b'),
         timeoutMs: number('OLLAMA_TIMEOUT_MS', 60000),
         numCtx: number('OLLAMA_NUM_CTX', 16384),
+        rewrite: false,
     },
 };

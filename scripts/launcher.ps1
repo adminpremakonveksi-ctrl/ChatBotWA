@@ -455,6 +455,10 @@ function Invoke-Uninstall {
     if (Get-Task) {
         Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
         Write-Ok 'auto-start dicopot. Data dan tautan nomor tetap tersimpan.'
+        if (Get-ScheduledTask -TaskName 'ChatBot Prema - Ollama' -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName 'ChatBot Prema - Ollama' -Confirm:$false
+            Write-Ok 'auto-start Ollama dicopot (Ollama dan modelnya tidak dihapus).'
+        }
     } else {
         Write-Info 'auto-start memang tidak terpasang'
     }
@@ -492,7 +496,19 @@ function Invoke-Service {
     }
 }
 
+function Start-LocalOllama {
+    try {
+        $script = Join-Path $PSScriptRoot 'local-ai.ps1'
+        if (-not (Test-Path -LiteralPath $script)) { return }
+        . $script -DefineOnly
+        $state = Start-OllamaWhenInstalled
+        if ($state -eq 'dinyalakan') { Write-Ok 'Ollama lokal dinyalakan (AI gratis di PC ini).' }
+        elseif ($state -eq 'sudah-jalan') { Write-Ok 'Ollama lokal sudah menyala.' }
+    } catch { }
+}
+
 function Invoke-Mulai {
+    Start-LocalOllama
 
     $others = @(Get-OtherBotCopies)
     if ($others.Count) {
@@ -629,6 +645,13 @@ function Get-RepoSource {
     return @{ Owner = $Matches[1]; Repo = $Matches[2]; Branch = $branch }
 }
 
+function Invoke-LocalAiSetup {
+    $script = Join-Path $PSScriptRoot 'local-ai.ps1'
+    if (-not (Test-Path -LiteralPath $script)) { return }
+    . $script -DefineOnly
+    $null = Install-LocalAi
+}
+
 function Invoke-Update {
     if (-not (Test-Admin)) {
         Write-Info 'Update butuh izin Administrator, membuka ulang...'
@@ -646,6 +669,7 @@ function Invoke-Update {
 
     if ($latest.Sha -and $latest.Sha -eq (Get-InstalledVersion)) {
         Write-Ok "Sudah versi terbaru ($($latest.Sha.Substring(0, 7))). Tidak ada yang perlu diperbarui."
+        Invoke-LocalAiSetup
         Write-Host ''
         Write-Host '  Tutup jendela ini, lalu klik Mulai ChatBot Prema.' -ForegroundColor Green
         return
@@ -727,7 +751,7 @@ try {
         'update' { Invoke-Update; Read-Host "`n  Tekan Enter untuk menutup" | Out-Null }
         'start' { Invoke-Start }
         'install' { Invoke-Install; if (-not $NoPause) { Read-Host "`n  Tekan Enter untuk menutup" | Out-Null } }
-        'prepare' { Initialize-Bot | Out-Null }
+        'prepare' { Initialize-Bot | Out-Null; Invoke-LocalAiSetup }
         'stop' { Invoke-Stop }
         'status' { Invoke-Status }
         'open' { Start-Process (Get-Url) }

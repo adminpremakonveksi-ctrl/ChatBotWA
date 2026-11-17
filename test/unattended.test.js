@@ -127,7 +127,7 @@ test('network AI failures are retryable; rejected answers become visible CS foll
     assert.equal(f.sent.length, 0);
     assert.equal(incomingRows(KEY).length, 0);
     assert.equal(store.loadConversation(KEY, JID).step, 'handed_over');
-    assert.match(store.loadConversation(KEY, JID).handover_reason, /AI tidak dapat menjawab/);
+    assert.match(store.loadConversation(KEY, JID).handover_reason, /balasan AI ditahan penjaga/);
 });
 
 test('concurrent recovery ticks and live buffering never run one inbox item twice', async (t) => {

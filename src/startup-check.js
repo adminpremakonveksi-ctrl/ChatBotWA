@@ -1,6 +1,7 @@
 import { currentKey, keyStatus } from './ai-keys.js';
 import { config } from './config.js';
 import { lastOllamaCall, ollamaEnabled } from './bot/classify-ollama.js';
+import { isLocalHost } from './local-ai.js';
 import { meaningOf } from './errors.js';
 import { updateStatus } from './update-check.js';
 
@@ -58,8 +59,38 @@ function whatsapp(main) {
         fixes[main.state] ?? meaningOf(raw) ?? 'Cek internet PC ini; bot menyambung ulang sendiri.', raw);
 }
 
+async function localAi(fetchImpl) {
+    const title = 'AI bisa menjawab';
+    const started = Date.now();
+    let tags;
+
+    try {
+        const response = await fetchImpl(`${config.ollama.host}/api/tags`, { signal: AbortSignal.timeout(NET_TIMEOUT_MS) });
+        if (!response.ok) throw new Error(`Ollama ${response.status}`);
+        tags = await response.json();
+    } catch (error) {
+        return check('ai', title, false, `AI lokal tidak jalan di ${config.ollama.host}, jadi bot diam untuk pesan pelanggan.`,
+            '1) Klik Update ChatBot Prema: update menyalakan dan memeriksa Ollama lokal. 2) Atau buka aplikasi Ollama dari menu Start. 3) Sementara itu, balas pelanggan lewat WhatsApp Business di HP.', error.message);
+    }
+
+    const names = (tags?.models ?? []).map((model) => String(model.name));
+    const wanted = String(config.ollama.model);
+    if (!names.some((name) => name === wanted || name === `${wanted}:latest`)) {
+        return check('ai', title, false, `Ollama lokal jalan, tetapi model ${wanted} belum diunduh.`, 'Klik Update ChatBot Prema: update mengunduh modelnya. Atau ganti nama model di Atur AI.');
+    }
+
+    const last = lastOllamaCall();
+    if (last && !last.ok) return check('ai', title, false, 'AI lokal terjangkau, tetapi jawaban terakhir gagal.', meaningOf(last.error) ?? '', last.error);
+
+    const limit = Math.round(config.ollama.timeoutMs / 1000);
+    const base = last ? `jawaban terakhir ${(last.ms / 1000).toFixed(1)} detik (batas ${limit} detik)` : `server terjangkau (${Date.now() - started} ms), batas ${limit} detik`;
+
+    return check('ai', title, true, `AI lokal (gratis) · model ${wanted} · ${base}`);
+}
+
 async function ai(fetchImpl) {
     const title = 'AI bisa menjawab';
+    if (isLocalHost() && config.ollama.hostSet) return localAi(fetchImpl);
     if (!ollamaEnabled()) {
         return check('ai', title, false, 'Kunci AI belum diisi: setelah sapaan bot diam.', 'Isi kunci di Atur AI.');
     }

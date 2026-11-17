@@ -16,7 +16,17 @@ import { get, getSetting, run, setSetting } from '../src/db.js';
 import { backup, listBackups, restoreContent } from '../src/maintenance.js';
 import { currentSettings, updateSettings } from '../src/settings.js';
 
-const folder = () => fs.mkdtempSync(path.join(os.tmpdir(), 'restore-'));
+const made = [];
+const folder = () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'restore-'));
+    made.push(dir);
+
+    return dir;
+};
+
+test.after(() => {
+    for (const dir of made) fs.rmSync(dir, { recursive: true, force: true });
+});
 
 test('restoring a backup brings back shop content but leaves chats, pairing and AI keys alone', async () => {
     const dir = folder();

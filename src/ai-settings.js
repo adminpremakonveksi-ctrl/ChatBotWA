@@ -3,6 +3,7 @@ import { config } from './config.js';
 import { DEFAULT_ANSWER_PROMPT, DEFAULT_OPENING_PROMPT } from './bot/ai-text.js';
 import { DEFAULT_CHAT_EXAMPLES, DEFAULT_CHAT_PROMPT } from './bot/chat.js';
 import { getSetting, run, setSetting } from './db.js';
+import { isLocalHost } from './local-ai.js';
 
 
 const KEYS = {
@@ -21,6 +22,7 @@ const KEYS = {
     total: 'ai:limit_total',
     timeout: 'ai:timeout_s',
     trim: 'ai:trim_knowledge',
+    rewrite: 'ai:rewrite',
 };
 
 const fromEnv = { ...config.ollama };
@@ -50,6 +52,7 @@ export function loadAiSettings() {
     };
     config.ollama.timeoutMs = (Number(getSetting(KEYS.timeout)) || 0) * 1000 || fromEnv.timeoutMs;
     config.ollama.trimKnowledge = getSetting(KEYS.trim) !== '0';
+    config.ollama.rewrite = getSetting(KEYS.rewrite) === '1';
 }
 
 export const DEFAULT_LIMITS = { perCustomer: 40, total: 60 };
@@ -72,6 +75,7 @@ export function aiSettings() {
         model: config.ollama.model,
         host: config.ollama.host,
         hostSet: config.ollama.hostSet,
+        local: isLocalHost(config.ollama.host) && config.ollama.hostSet,
         chatPrompt: config.ollama.chatPrompt || DEFAULT_CHAT_PROMPT,
         chatPromptChanged: Boolean(config.ollama.chatPrompt || config.ollama.chatExamples),
         chatExamples: config.ollama.chatExamples || DEFAULT_CHAT_EXAMPLES,
@@ -82,6 +86,7 @@ export function aiSettings() {
         total: config.ollama.limits?.total ?? DEFAULT_LIMITS.total,
         timeoutSeconds: Math.round(config.ollama.timeoutMs / 1000),
         trimKnowledge: config.ollama.trimKnowledge !== false,
+        rewrite: config.ollama.rewrite === true,
     };
 }
 
@@ -92,7 +97,7 @@ const cleanKey = (value) => {
     return text;
 };
 
-export function updateAiSettings({ key, key2, key3, key4, keyCooldownMinutes, model, host, chatPrompt, chatExamples, openingPrompt, answerPrompt, perCustomer, total, timeoutSeconds, trimKnowledge } = {}) {
+export function updateAiSettings({ key, key2, key3, key4, keyCooldownMinutes, model, host, chatPrompt, chatExamples, openingPrompt, answerPrompt, perCustomer, total, timeoutSeconds, trimKnowledge, rewrite } = {}) {
     const incoming = { key, key2, key3, key4 };
     const nextKeys = SLOT_NAMES.map((name, index) => (incoming[name] === undefined ? keySlots()[index] : cleanKey(incoming[name])));
     const used = nextKeys.filter(Boolean);
@@ -114,6 +119,8 @@ export function updateAiSettings({ key, key2, key3, key4, keyCooldownMinutes, mo
     }
 
     if (trimKnowledge !== undefined) setSetting(KEYS.trim, trimKnowledge === false || trimKnowledge === 'false' || trimKnowledge === '0' ? '0' : '1');
+
+    if (rewrite !== undefined) setSetting(KEYS.rewrite, rewrite === true || rewrite === 'true' || rewrite === '1' ? '1' : '0');
 
     SLOT_NAMES.forEach((name, index) => {
         if (incoming[name] === undefined) return;
