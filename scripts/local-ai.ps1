@@ -287,7 +287,7 @@ function Install-LocalAi {
             Write-Host '    Menyalakan server Ollama...' -ForegroundColor Gray
             Start-OllamaServer $exe
         }
-        if ($plan -contains 'model') {
+        if ($plan -contains 'model' -and -not (Test-ModelReady (Get-OllamaTags) $Name)) {
             Write-Host "    Mengunduh model $Name (sekitar 2 GB)..." -ForegroundColor Gray
             Install-LocalModel $exe $Name
         }

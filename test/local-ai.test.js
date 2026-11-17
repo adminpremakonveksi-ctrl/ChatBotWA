@@ -433,3 +433,11 @@ test('the update registers the boot start only after the model answered, a failu
     assert.match(setup, /-UserId 'SYSTEM'[\s\S]*-RunLevel Highest/);
     assert.match(setup, /OLLAMA_HOST=127\.0\.0\.1:11434/);
 });
+
+test('a second update downloads nothing: installed Ollama skips the installer, a model that is already there skips the pull even when the server was off when the plan was made', () => {
+    const setup = fs.readFileSync('scripts/local-ai.ps1', 'utf8');
+
+    assert.match(setup, /if \(\$plan -contains 'model' -and -not \(Test-ModelReady \(Get-OllamaTags\) \$Name\)\)/);
+    assert.match(setup, /if \(\$plan -contains 'unduh'\)/);
+    assert.match(setup, /\$plan = Get-LocalAiPlan -ExeFound \(\[bool\]\$exe\)/);
+});
