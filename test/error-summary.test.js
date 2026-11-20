@@ -9,7 +9,7 @@ import { recordError } from '../src/errors.js';
 import { all, run } from '../src/db.js';
 import { migrationIds } from '../src/migrations.js';
 
-const KEYS_OUT = 'semua kunci AI sudah dicek satu per satu dan semuanya habis jatahnya';
+const KEYS_OUT = 'kunci AI kehabisan kuota; bot mencoba lagi sesuai aturan';
 
 test('the error log has its own numbered migration', () => {
     assert.ok(migrationIds().includes('026_error_log'));
@@ -22,7 +22,7 @@ test('recorded problems are saved with their plain meaning and what to do, notes
 
     const rows = all('SELECT * FROM error_log ORDER BY id');
     assert.equal(rows.length, 2);
-    assert.match(rows[0].meaning, /habis jatahnya/);
+    assert.match(rows[0].meaning, /habis kuota/);
     assert.match(rows[0].todo, /Atur AI/);
     assert.equal(rows[0].guide_level, 'tindak');
     assert.equal(rows[0].known, 1);
@@ -83,7 +83,7 @@ test('the summary route returns the groups', async () => {
     try {
         const body = await (await fetch(`http://127.0.0.1:${server.address().port}/errors/summary?hours=24`)).json();
         assert.equal(body.groups.length, 1);
-        assert.match(body.groups[0].meaning, /habis jatahnya/);
+        assert.match(body.groups[0].meaning, /habis kuota/);
     } finally {
         server.close();
     }
@@ -94,7 +94,7 @@ test('every problem gets a code: the technical one when there is one, otherwise 
 
     assert.equal(codeOf('AI gagal membalas: bot diam untuk pesan ini', { err: 'Ollama 402: Add usage credits' }), '402');
     assert.equal(codeOf('koneksi putus', { err: 'read ECONNRESET' }), 'ECONNRESET');
-    assert.match(codeOf('semua kunci AI sudah dicek satu per satu dan semuanya habis jatahnya'), /^G\d\d$/);
+    assert.match(codeOf(KEYS_OUT), /^G\d\d$/);
     assert.equal(codeOf('sesuatu yang belum pernah terjadi'), '?');
 
     run('DELETE FROM error_log');

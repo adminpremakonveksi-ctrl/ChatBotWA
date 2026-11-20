@@ -13,6 +13,7 @@ $entry = Join-Path $root 'src\index.js'
 $logDir = Join-Path $root 'logs'
 $logFile = Join-Path $logDir 'bot.log'
 $TaskName = 'ChatBot Prema'
+$script:AiNotReadyExitCode = 2
 
 function Write-Step { param([string]$Text) Write-Host "`n==> $Text" -ForegroundColor Cyan }
 function Write-Ok { param([string]$Text) Write-Host "    $Text" -ForegroundColor Green }
@@ -496,20 +497,7 @@ function Invoke-Service {
     }
 }
 
-function Start-LocalOllama {
-    try {
-        $script = Join-Path $PSScriptRoot 'local-ai.ps1'
-        if (-not (Test-Path -LiteralPath $script)) { return }
-        . $script -DefineOnly
-        $state = Start-OllamaWhenInstalled
-        if ($state -eq 'dinyalakan') { Write-Ok 'Ollama lokal dinyalakan (AI gratis di PC ini).' }
-        elseif ($state -eq 'sudah-jalan') { Write-Ok 'Ollama lokal sudah menyala.' }
-    } catch { }
-}
-
 function Invoke-Mulai {
-    Start-LocalOllama
-
     $others = @(Get-OtherBotCopies)
     if ($others.Count) {
         $folders = ($others | ForEach-Object { $_.Folder } | Select-Object -Unique) -join ', '
@@ -647,9 +635,22 @@ function Get-RepoSource {
 
 function Invoke-LocalAiSetup {
     $script = Join-Path $PSScriptRoot 'local-ai.ps1'
-    if (-not (Test-Path -LiteralPath $script)) { return }
+    if (-not (Test-Path -LiteralPath $script)) { Write-Warn 'Skrip pembersihan AI lokal tidak ditemukan.'; return $false }
     . $script -DefineOnly
-    $null = Install-LocalAi
+    return [bool](Remove-LocalAi | Select-Object -Last 1)
+}
+
+function Write-UpdateEnd {
+    param([bool]$AiReady)
+    Write-Host ''
+    if ($AiReady) {
+        Write-Host '  AI lokal sudah tidak dipakai. Pastikan kunci Ollama Cloud terisi dan saldo kredit tersedia lewat menu Atur AI.' -ForegroundColor Green
+        Write-Host '  Tutup jendela ini, lalu klik Mulai ChatBot Prema.' -ForegroundColor Green
+        return
+    }
+
+    Write-Host '  PERHATIAN: masih ada sisa AI lokal yang belum terhapus.' -ForegroundColor Yellow
+    Write-Host '  Ikuti tindakan pada pesan kuning di atas, hapus sisa Ollama yang disebutkan, lalu jalankan Update lagi.' -ForegroundColor Yellow
 }
 
 function Invoke-Update {
@@ -669,23 +670,24 @@ function Invoke-Update {
 
     if ($latest.Sha -and $latest.Sha -eq (Get-InstalledVersion)) {
         Write-Ok "Sudah versi terbaru ($($latest.Sha.Substring(0, 7))). Tidak ada yang perlu diperbarui."
-        Invoke-LocalAiSetup
-        Write-Host ''
-        Write-Host '  Tutup jendela ini, lalu klik Mulai ChatBot Prema.' -ForegroundColor Green
+        $aiReady = Invoke-LocalAiSetup
+        Write-UpdateEnd $aiReady
         return
     }
 
     Install-UpdateFiles $latest
 
     & (Join-Path $PSHOME 'powershell.exe') -NoProfile -ExecutionPolicy Bypass -File $PSCommandPath -Action prepare -NoPause
-    if ($LASTEXITCODE -ne 0) { throw 'Menyiapkan versi baru gagal; lihat pesan di atas. Klik Update ChatBot Prema lagi setelah masalahnya beres.' }
+    $aiReady = $LASTEXITCODE -ne $script:AiNotReadyExitCode
+    if ($LASTEXITCODE -ne 0 -and $aiReady) { throw 'Menyiapkan versi baru gagal; lihat pesan di atas. Klik Update ChatBot Prema lagi setelah masalahnya beres.' }
 
     $sha = if ($latest.Sha) { $latest.Sha } elseif (Test-DevCheckout) { (& git -C $root rev-parse HEAD).Trim() } else { $null }
     Set-InstalledVersion $sha
 
     Write-Host ''
-    Write-Host "  Update selesai$(if ($sha) { " (versi $($sha.Substring(0, 7)))" }). Bot dihentikan." -ForegroundColor Green
-    Write-Host '  Tutup jendela ini, lalu klik Mulai ChatBot Prema.' -ForegroundColor Green
+    $color = if ($aiReady) { 'Green' } else { 'Yellow' }
+    Write-Host "  File baru terpasang$(if ($sha) { " (versi $($sha.Substring(0, 7)))" }). Bot dihentikan." -ForegroundColor $color
+    Write-UpdateEnd $aiReady
 }
 
 function Show-Menu {
@@ -751,7 +753,10 @@ try {
         'update' { Invoke-Update; Read-Host "`n  Tekan Enter untuk menutup" | Out-Null }
         'start' { Invoke-Start }
         'install' { Invoke-Install; if (-not $NoPause) { Read-Host "`n  Tekan Enter untuk menutup" | Out-Null } }
-        'prepare' { Initialize-Bot | Out-Null; Invoke-LocalAiSetup }
+        'prepare' {
+            Initialize-Bot | Out-Null
+            if (-not (Invoke-LocalAiSetup)) { exit $script:AiNotReadyExitCode }
+        }
         'stop' { Invoke-Stop }
         'status' { Invoke-Status }
         'open' { Start-Process (Get-Url) }

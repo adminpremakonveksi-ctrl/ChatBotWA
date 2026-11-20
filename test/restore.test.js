@@ -35,7 +35,7 @@ test('restoring a backup brings back shop content but leaves chats, pairing and 
     saveFaq({ question: 'Pertanyaan yang ada di backup', answer: 'Jawaban lama' });
     const faqBefore = listFaq().length;
     updateSettings({ botName: 'Melati' });
-    updateAiSettings({ key: 'key-backup-0000000001' });
+    updateAiSettings({ aiKey1: 'key-backup-0000000001' });
     const made = await backup(dir, 14);
 
     for (const faq of listFaq()) deleteFaq(faq.id);
@@ -43,7 +43,7 @@ test('restoring a backup brings back shop content but leaves chats, pairing and 
     run(`DELETE FROM products WHERE "key" = (SELECT "key" FROM products LIMIT 1)`);
     forgetProducts();
     updateSettings({ botName: 'Dahlia' });
-    updateAiSettings({ key: 'key-sesudah-000000002' });
+    updateAiSettings({ aiKey1: 'key-sesudah-000000002' });
     saveConversation('toko', '628111@s.whatsapp.net', { step: 'chat', name: 'Budi' });
     run(`INSERT OR REPLACE INTO settings ("key", value, updated_at) VALUES ('ai:key_state', '{"current":2}', datetime('now'))`);
 
@@ -69,7 +69,7 @@ test('restoring a backup brings back shop content but leaves chats, pairing and 
     assert.deepEqual(listBackups(dir).map((b) => b.name), [path.basename(made.file)], 'the safety copy is not offered as a backup');
 
     updateSettings({ botName: 'Mawar' });
-    updateAiSettings({ key: '' });
+    updateAiSettings({ aiKey1: '' });
 });
 
 test('only real backup names are accepted and a missing file is refused', async () => {

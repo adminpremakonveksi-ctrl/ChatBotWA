@@ -48,7 +48,8 @@ diketahui, bot menanyakannya dahulu. Jika file belum tersedia, CS membantu.
 
 1. Ekstrak folder proyek, jangan dijalankan dari dalam ZIP.
 2. Klik **Mulai ChatBot Prema.bat**. Instalasi pertama memasang Node.js dan
-   dependensi, lalu membuka dashboard.
+   dependensi, lalu membuka dashboard. AI memakai Ollama Cloud; tidak ada AI lokal
+   yang dipasang.
 3. Tautkan nomor WhatsApp Business melalui **Perangkat tertaut → Tautkan perangkat**,
    lalu scan QR dari dashboard.
 4. Isi Pengetahuan dan Produk, atur koneksi di Atur AI, unggah Media,
@@ -59,8 +60,7 @@ diketahui, bot menanyakannya dahulu. Jika file belum tersedia, CS membantu.
 Setelah selesai, klik **Mulai ChatBot Prema.bat**. Pembaruan menjaga
 data/, media/, logs/, dan .env. Satu database hanya boleh digunakan satu proses bot.
 
-Ollama Cloud memakai OLLAMA_API_KEY; Ollama lokal memakai OLLAMA_HOST.
-Keduanya dapat diatur melalui Atur AI, tanpa mengedit berkas.
+Ollama Cloud memakai satu kunci API akun. Masukkan kunci di Atur AI; alamat bawaan adalah https://ollama.com. Cek saldo tersedia sebagai tindakan manual dan tidak mengirim permintaan chat.
 AI yang gagal atau belum diatur tidak mengarang balasan pengganti; kendala
 ditampilkan di dashboard. Sapaan dan pengiriman size chart tetap dapat berjalan.
 

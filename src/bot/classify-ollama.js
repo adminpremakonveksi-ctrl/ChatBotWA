@@ -1,15 +1,14 @@
 import { z } from 'zod';
 
-import { MAX_KEYS, allRestingError, confirmKey, fullRecheckDue, hasKeys, markKey, noteCheckedAll, pickKey } from '../ai-keys.js';
-import { healed } from '../heal-log.js';
-import { isLocalHost } from '../local-ai.js';
+import { currentKey, hasKeys, markKey } from '../ai-keys.js';
+import { recordAiUsage } from '../ai-usage.js';
 import { config } from '../config.js';
 import { normaliseResult } from './intents.js';
 import { productKeys } from './products.js';
 import { resultSchema, systemPrompt, userTurn } from './classify-ai.js';
 
 
-export const ollamaEnabled = () => Boolean(hasKeys() || config.ollama.hostSet);
+export const ollamaEnabled = () => Boolean(hasKeys());
 
 let lastCall = null;
 export const lastOllamaCall = () => lastCall;
@@ -29,15 +28,10 @@ async function post(fetchImpl, options, slot) {
     try {
         return await fetchImpl(`${config.ollama.host}/api/chat`, options);
     } catch (error) {
-        if (isLocalHost() && !/timeout|timed? ?out|abort/i.test(error.name + error.message)) {
-            error.message = `Ollama lokal tidak menjawab (${config.ollama.host}): ${error.message}`;
-        }
         lastCall = { ok: false, at: new Date().toISOString(), ms: Date.now() - started, error: error.message, slot };
         throw error;
     }
 }
-
-const KEY_FAILURES = [401, 402, 403, 429];
 
 export async function ollamaJson({ system, user, schema, temperature = 0, messages = null }, { fetchImpl = fetch } = {}) {
     const requestBody = JSON.stringify({
@@ -45,7 +39,6 @@ export async function ollamaJson({ system, user, schema, temperature = 0, messag
         stream: false,
         think: false,
         format: z.toJSONSchema(schema),
-        ...(isLocalHost() ? { keep_alive: '30m' } : {}),
         options: { temperature, num_ctx: config.ollama.numCtx },
         messages: [
             { role: 'system', content: `${system}\n\nJawab HANYA dengan satu objek JSON sesuai skema.` },
@@ -56,52 +49,39 @@ export async function ollamaJson({ system, user, schema, temperature = 0, messag
     const started = Date.now();
     let response;
     let slot = 0;
-    let lastKeyWasRefused = false;
-    const tried = new Set();
-    let recheck = false;
-    for (let attempt = 0; attempt < MAX_KEYS; attempt++) {
-        let picked = pickKey(Date.now(), { skip: tried, ignoreRest: recheck });
-        if (!picked && !recheck && fullRecheckDue()) {
-            recheck = true;
-            picked = pickKey(Date.now(), { skip: tried, ignoreRest: true });
-        }
-        if (!picked) throw allRestingError();
-
-        tried.add(picked.slot);
-        lastKeyWasRefused = false;
-        slot = picked.slot;
-        const headers = { 'Content-Type': 'application/json' };
-        if (picked.key) headers.Authorization = `Bearer ${picked.key}`;
+    const key = currentKey();
+    slot = key ? 1 : 0;
+    const headers = { 'Content-Type': 'application/json' };
+    if (key) headers.Authorization = `Bearer ${key}`;
+    try {
         response = await post(fetchImpl, { method: 'POST', headers, signal: AbortSignal.timeout(config.ollama.timeoutMs), body: requestBody }, slot);
-
-        if (!picked.key || !KEY_FAILURES.includes(response.status)) {
-            if (picked.key && response.ok && confirmKey(picked.key)) healed(`Kunci AI ${picked.slot} dicek ulang dan sudah pulih, bot memakainya lagi`, 'otomatis');
-            break;
-        }
-
-        const refusal = await response.json().catch(() => ({}));
-        markKey(picked.key, response.status, refusal.error);
-        lastKeyWasRefused = true;
-    }
-
-    if (lastKeyWasRefused) {
-        noteCheckedAll();
-        throw allRestingError();
+    } catch (error) {
+        recordAiUsage(true);
+        throw error;
     }
 
     const body = await response.json().catch(() => ({}));
 
     if (!response.ok) {
-        const error = new Error(`Ollama ${response.status}: ${String(body.error ?? '').slice(0, 160)}`);
+        recordAiUsage(true);
+        const message = String(body.error ?? JSON.stringify(body)).slice(0, 200);
+        const safeMessage = key ? message.split(key).join('[disamarkan]') : message;
+        markKey(key, response.status, safeMessage);
+        const detail = String(body.error ?? '').slice(0, 200);
+        const error = Object.assign(new Error(`Ollama ${response.status}: ${key ? detail.split(key).join('[disamarkan]') : detail}`), { refused: [401, 403].includes(response.status) });
         lastCall = { ok: false, at: new Date().toISOString(), ms: Date.now() - started, error: error.message, slot };
         throw error;
     }
+    if (key) markKey(key, 200, '');
     lastCall = { ok: true, at: new Date().toISOString(), ms: Date.now() - started, error: null, slot };
 
     const raw = String(body.message?.content ?? '');
     try {
-        return { answer: parseJson(raw), raw };
+        const answer = parseJson(raw);
+        recordAiUsage(false);
+        return { answer, raw };
     } catch (error) {
+        recordAiUsage(true);
         throw Object.assign(new Error(`Ollama membalas JSON rusak: ${error.message}`), { raw, badJson: true });
     }
 }

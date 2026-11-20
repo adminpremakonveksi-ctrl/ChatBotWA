@@ -58,7 +58,6 @@ export const config = {
         jerseyPromo: text('JERSEY_PROMO_TEXT').replace(/\\n/g, '\n'),
     },
 
-    localAiMarker: process.env.LOCAL_AI_MARKER ? path.resolve(process.env.LOCAL_AI_MARKER) : path.join(root, 'data', 'local-ai.json'),
 
     maintenance: {
         backupDir: process.env.BACKUP_DIR
@@ -80,11 +79,9 @@ export const config = {
     },
 
     ollama: {
-        apiKey: text('OLLAMA_API_KEY', text('API_URL_OLLAMA')),
-        extraKeys: [text('OLLAMA_API_KEY_2'), text('OLLAMA_API_KEY_3'), text('OLLAMA_API_KEY_4')],
-        keyCooldownMinutes: number('OLLAMA_KEY_COOLDOWN_MINUTES', 30),
-        host: text('OLLAMA_HOST', 'https://ollama.com').replace(/\/+$/, ''),
-        hostSet: Boolean(text('OLLAMA_HOST')),
+        apiKey: text('OLLAMA_API_KEY'),
+        host: 'https://ollama.com',
+        hostSet: false,
         model: text('OLLAMA_MODEL', 'gemma4:31b'),
         timeoutMs: number('OLLAMA_TIMEOUT_MS', 60000),
         numCtx: number('OLLAMA_NUM_CTX', 16384),

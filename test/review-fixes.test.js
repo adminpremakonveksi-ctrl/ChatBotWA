@@ -383,6 +383,7 @@ test('launcher: Mulai checks for a new version first; Update installs it but doe
 
     const mulai = body('Invoke-Mulai');
     assert.match(mulai, /Get-LatestVersion/, 'Mulai looks for a newer version');
+    assert.doesNotMatch(mulai, /Ollama|LocalAi/, 'Mulai never starts local AI');
     assert.match(mulai, /Install-UpdateFiles/);
     assert.ok(mulai.indexOf('Get-LatestVersion') < mulai.indexOf('Get-Health'), 'before opening a running bot');
     assert.match(mulai, /Test-DevCheckout/, 'never pulls on the developer PC');
@@ -390,7 +391,11 @@ test('launcher: Mulai checks for a new version first; Update installs it but doe
     const update = body('Invoke-Update');
     assert.doesNotMatch(update, /-Action install|Invoke-Install|Start-ScheduledTask/, 'Update does not start the bot');
     assert.match(update, /-Action prepare/);
-    assert.match(update, /klik Mulai ChatBot Prema/);
+    assert.match(update, /Write-UpdateEnd/);
+    assert.match(body('Write-UpdateEnd'), /klik Mulai ChatBot Prema/);
+    assert.match(body('Write-UpdateEnd'), /AI lokal sudah tidak dipakai[\s\S]*kunci Ollama Cloud terisi[\s\S]*saldo kredit[\s\S]*Atur AI/);
+    assert.match(body('Write-UpdateEnd'), /sisa AI lokal yang belum terhapus[\s\S]*hapus sisa Ollama/);
+    assert.match(body('Invoke-LocalAiSetup'), /Remove-LocalAi/);
 
     assert.match(body('Install-UpdateFiles'), /\/XD data media logs node_modules \.git \/XF \.env/);
 });

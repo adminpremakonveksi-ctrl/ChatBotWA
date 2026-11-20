@@ -10,7 +10,7 @@ import { config } from '../src/config.js';
 test('Ollama is set from the console: key masked, applied at once, removable', () => {
     assert.equal(aiProvider(), null, 'off by default in tests');
 
-    const s = updateAiSettings({ key: 'abcdef0123456789.XYZW', model: 'gpt-oss:20b' });
+    const s = updateAiSettings({ aiKey1: 'abcdef0123456789.XYZW', model: 'gpt-oss:20b' });
     assert.equal(s.enabled, true);
     assert.equal(s.keySource, 'pengaturan');
     assert.match(s.keyMasked, /•+XYZW$/);
@@ -21,19 +21,20 @@ test('Ollama is set from the console: key masked, applied at once, removable', (
     updateAiSettings({ model: 'gemma4:31b' });
     assert.equal(aiSettings().keySource, 'pengaturan');
 
-    assert.throws(() => updateAiSettings({ key: 'pendek' }), /tidak valid/);
+    assert.throws(() => updateAiSettings({ aiKey1: 'pendek' }), /tidak valid/);
     assert.throws(() => updateAiSettings({ model: 'model aneh!' }), /tidak valid/);
 
-    updateAiSettings({ key: '', model: '' });
+    updateAiSettings({ aiKey1: '', model: '' });
     assert.equal(aiProvider(), null);
     assert.equal(config.ollama.model, 'gemma4:31b', 'back to the default model');
 });
 
-test('a local Ollama needs only its address', () => {
-    updateAiSettings({ host: 'localhost:11434' });
-    assert.equal(config.ollama.host, 'http://localhost:11434');
-    assert.equal(aiProvider(), 'ollama');
-
-    updateAiSettings({ host: '' });
+test('the cloud address defaults after an empty value and the single key controls readiness', () => {
+    updateAiSettings({ aiKey1: '', host: '' });
+    assert.equal(config.ollama.host, 'https://ollama.com');
     assert.equal(aiProvider(), null);
+    const value = updateAiSettings({ aiKey1: 'cloud-key-1234567890' });
+    assert.equal(value.enabled, true);
+    assert.deepEqual(value.keyStatus, { slot: 1, state: 'siap', status: null, message: '' });
+    assert.equal(Object.hasOwn(value, 'keys'), false);
 });

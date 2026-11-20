@@ -521,6 +521,29 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
   .g4 .kpi svg { height:28px }
 }
 @media (prefers-reduced-transparency:reduce) { .app > aside, .topbar { background:var(--panel); -webkit-backdrop-filter:none; backdrop-filter:none } }
+.keyrow.single { grid-template-columns:1fr auto }
+.keyrow.single .keymain { min-width:0 }
+.keyrow[data-state="siap"] { border-left-color:var(--good); background:var(--good-soft) }
+.keyrow[data-state="siap"]:hover { background:var(--good-soft) }
+.keyrow[data-state="siap"] .keystate { background:var(--good-soft); color:var(--good) }
+.aistats { display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px }
+.astat { border:1px solid var(--line); border-radius:var(--r-ctl); background:var(--panel-2); padding:14px 16px; display:flex; flex-direction:column; gap:8px; min-width:0 }
+.astat h4 { margin:0; font-size:12px; font-weight:600; letter-spacing:.04em; text-transform:uppercase; color:var(--ink-3) }
+.astat-num { font-family:var(--serif); font-size:38px; font-weight:600; letter-spacing:-.02em; line-height:1.05; font-variant-numeric:tabular-nums }
+.astat-note { color:var(--ink-3); line-height:1.45 }
+.astat-note.tone-good { color:var(--good) } .astat-note.tone-warn { color:var(--warn) } .astat-note.tone-bad { color:var(--bad) }
+.donutbox svg { width:112px; height:112px; display:block }
+.donut-center { font-family:var(--serif); font-size:20px; font-weight:650; fill:var(--ink); font-variant-numeric:tabular-nums }
+.ausage { margin-top:16px; display:flex; flex-direction:column; gap:8px }
+.abars { display:grid; grid-template-columns:repeat(7, minmax(0, 1fr)); gap:8px; align-items:end }
+.abar { display:flex; flex-direction:column; align-items:center; gap:4px; min-width:0 }
+.abar-n { font-size:12px; font-weight:600; font-variant-numeric:tabular-nums; color:var(--ink-2) }
+.abar-col { width:100%; max-width:44px; height:84px; display:flex; flex-direction:column; justify-content:flex-end; background:var(--grid); border-radius:8px; overflow:hidden }
+.abar-ok { display:block; background:var(--series); min-height:0 }
+.abar-fail { display:block; background:var(--bad) }
+.abar-d { font-size:11.5px; color:var(--ink-3) }
+@media (pointer:coarse) { .aihead .btn { min-height:44px; padding-inline:18px } }
+@media (max-width:560px) { .astat-num { font-size:32px } .aihead { flex-wrap:wrap } }
 </style>
 </head>
 <body>
@@ -736,96 +759,64 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
 
       <section data-page="ai" class="hidden stack">
         <form class="aipage" id="aiForm" autocomplete="off">
-          <div class="card">
-            <div class="row"><h3 style="flex:1">AI (Ollama)</h3><span id="aiState"></span></div>
-            <p class="hint" id="aiModeHint">Dalam mode AI, Ollama menyusun balasan dari Pengetahuan dan Produk. Atur gaya bicara dan contoh percakapan di bawah. Kunci API dari <b>ollama.com → Settings → Keys</b>.</p>
+          <div class="card aihero">
+            <div class="row"><h3 style="flex:1">Akun Ollama Cloud</h3><span id="aiState"></span></div>
+            <p class="hint" id="aiModeHint">Mawar memakai Ollama Cloud dengan satu kunci API dari <b>ollama.com → Settings → Keys</b>. Setiap balasan memotong saldo kredit akun Ollama Anda.</p>
           </div>
 
           <div class="card">
-            <header class="aihead"><span class="aistep" aria-hidden="true">1</span><div style="flex:1"><h3>Kunci API</h3><p class="small muted">Sampai 4 kunci dari ollama.com → Settings → Keys, dipakai berurutan: kunci 1 dulu, kalau habis pindah ke kunci 2, dan seterusnya. Kalau semuanya habis, bot mengecek ulang semua kunci, dan memakai kunci bernomor paling kecil yang sudah pulih. Kosongkan kolom kalau tidak diubah.</p></div><button type="button" class="btn sm" id="aiTestAll" title="Kirim satu permintaan kecil ke tiap kunci">Tes semua kunci</button></header>
-          <div class="who-banner bot hidden" id="aiLocalNote" style="border-radius:12px;margin-bottom:10px"><b>AI lokal</b><span>Bot memakai Ollama di PC ini (gratis, tanpa kunci). Kunci di bawah tidak dipakai selama alamat Ollama diisi. Kosongkan alamat di bagian Model dan koneksi untuk kembali ke Ollama Cloud.</span></div>
-          <div class="keylist" aria-live="polite">
-            <div class="keyrow" data-key-row="1" data-state="kosong">
-              <span class="keynum" aria-hidden="true">1</span>
+            <header class="aihead"><span class="aistep" aria-hidden="true">1</span><div style="flex:1"><h3>Kunci API</h3><p class="small muted">Tempel kunci lengkap dari ollama.com → Settings → Keys, lalu tekan Simpan. Kunci tidak pernah ditampilkan penuh, hanya empat karakter terakhir.</p></div></header>
+            <div class="keyrow single" id="aiKeyRow" data-state="kosong">
               <div class="keymain">
-                <div class="keyhead"><b>Kunci 1</b><span class="keystate" data-key-state="1">Kosong</span></div>
-                <div class="keymeta small muted" data-key-meta="1"></div>
-                <div class="keytest small" data-key-test-result="1" role="status"></div>
-                <div class="keyedit" data-key-edit-area="1" data-open="true"><div><input class="f" type="password" name="aiKey1" placeholder="Tempel kunci API dari ollama.com" aria-label="Kunci 1: kunci API" autocomplete="off"></div></div>
+                <div class="keyhead"><b>Kunci API</b><span class="keystate" id="aiKeyState">Belum diisi</span></div>
+                <div class="keymeta small muted" id="aiKeyMeta"></div>
+                <div class="keyedit" id="aiKeyEditArea" data-open="true"><div><input class="f" type="password" name="aiKey1" placeholder="Tempel kunci API dari ollama.com" aria-label="Kunci API Ollama" autocomplete="off"></div></div>
               </div>
               <div class="keyactions">
-                <button type="button" class="btn sm hidden" data-key-test="1" aria-label="Tes kunci 1">Tes</button>
-                <button type="button" class="btn sm primary hidden" data-key-use="1" aria-label="Pakai kunci 1 sekarang">Pakai sekarang</button>
-                <button type="button" class="btn sm hidden" data-key-edit="1" aria-label="Ganti kunci 1">Ganti</button>
-                <button type="button" class="btn sm hidden" data-key-remove="key" aria-label="Hapus kunci 1">Hapus</button>
+                <button type="button" class="btn sm hidden" id="aiKeyEdit" aria-label="Ganti kunci API">Ganti</button>
+                <button type="button" class="btn sm hidden" id="aiKeyRemove" aria-label="Hapus kunci API">Hapus</button>
               </div>
-            </div>
-            <div class="keyrow" data-key-row="2" data-state="kosong">
-              <span class="keynum" aria-hidden="true">2</span>
-              <div class="keymain">
-                <div class="keyhead"><b>Kunci 2</b><span class="keystate" data-key-state="2">Kosong</span></div>
-                <div class="keymeta small muted" data-key-meta="2"></div>
-                <div class="keytest small" data-key-test-result="2" role="status"></div>
-                <div class="keyedit" data-key-edit-area="2" data-open="true"><div><input class="f" type="password" name="aiKey2" placeholder="Tempel kunci cadangan" aria-label="Kunci 2: kunci API" autocomplete="off"></div></div>
-              </div>
-              <div class="keyactions">
-                <button type="button" class="btn sm hidden" data-key-test="2" aria-label="Tes kunci 2">Tes</button>
-                <button type="button" class="btn sm primary hidden" data-key-use="2" aria-label="Pakai kunci 2 sekarang">Pakai sekarang</button>
-                <button type="button" class="btn sm hidden" data-key-edit="2" aria-label="Ganti kunci 2">Ganti</button>
-                <button type="button" class="btn sm hidden" data-key-remove="key2" aria-label="Hapus kunci 2">Hapus</button>
-              </div>
-            </div>
-            <div class="keyrow" data-key-row="3" data-state="kosong">
-              <span class="keynum" aria-hidden="true">3</span>
-              <div class="keymain">
-                <div class="keyhead"><b>Kunci 3</b><span class="keystate" data-key-state="3">Kosong</span></div>
-                <div class="keymeta small muted" data-key-meta="3"></div>
-                <div class="keytest small" data-key-test-result="3" role="status"></div>
-                <div class="keyedit" data-key-edit-area="3" data-open="true"><div><input class="f" type="password" name="aiKey3" placeholder="Tempel kunci cadangan" aria-label="Kunci 3: kunci API" autocomplete="off"></div></div>
-              </div>
-              <div class="keyactions">
-                <button type="button" class="btn sm hidden" data-key-test="3" aria-label="Tes kunci 3">Tes</button>
-                <button type="button" class="btn sm primary hidden" data-key-use="3" aria-label="Pakai kunci 3 sekarang">Pakai sekarang</button>
-                <button type="button" class="btn sm hidden" data-key-edit="3" aria-label="Ganti kunci 3">Ganti</button>
-                <button type="button" class="btn sm hidden" data-key-remove="key3" aria-label="Hapus kunci 3">Hapus</button>
-              </div>
-            </div>
-            <div class="keyrow" data-key-row="4" data-state="kosong">
-              <span class="keynum" aria-hidden="true">4</span>
-              <div class="keymain">
-                <div class="keyhead"><b>Kunci 4</b><span class="keystate" data-key-state="4">Kosong</span></div>
-                <div class="keymeta small muted" data-key-meta="4"></div>
-                <div class="keytest small" data-key-test-result="4" role="status"></div>
-                <div class="keyedit" data-key-edit-area="4" data-open="true"><div><input class="f" type="password" name="aiKey4" placeholder="Tempel kunci cadangan" aria-label="Kunci 4: kunci API" autocomplete="off"></div></div>
-              </div>
-              <div class="keyactions">
-                <button type="button" class="btn sm hidden" data-key-test="4" aria-label="Tes kunci 4">Tes</button>
-                <button type="button" class="btn sm primary hidden" data-key-use="4" aria-label="Pakai kunci 4 sekarang">Pakai sekarang</button>
-                <button type="button" class="btn sm hidden" data-key-edit="4" aria-label="Ganti kunci 4">Ganti</button>
-                <button type="button" class="btn sm hidden" data-key-remove="key4" aria-label="Hapus kunci 4">Hapus</button>
-              </div>
-            </div>
-          </div>
-          <div class="small muted keyflow" style="margin-top:2px">Urutan pakai: 1 → 2 → 3 → 4. Kunci bernomor kecil selalu didahulukan begitu pulih. Error baru muncul kalau semua kunci sudah dicek ulang dan tetap ditolak.</div>
-
-            <div class="aifield" style="margin-top:14px">
-              <label for="aiKeyCooldown">Jeda kunci yang habis jatah<small>Kunci yang ditolak Ollama karena jatah habis tidak dipakai selama ini, lalu dicoba lagi.</small></label>
-              <div class="aiunit"><input class="f" type="number" id="aiKeyCooldown" name="aiKeyCooldown" min="1" max="720"><span>menit</span></div>
             </div>
           </div>
 
           <div class="card">
-            <header class="aihead"><span class="aistep" aria-hidden="true">2</span><div><h3>Model dan koneksi</h3><p class="small muted">Biarkan alamat kosong untuk Ollama Cloud.</p></div></header>
+            <header class="aihead"><span class="aistep" aria-hidden="true">2</span><div style="flex:1"><h3>Saldo dan pemakaian</h3><p class="small muted">Saldo dibaca dari akun Ollama hanya saat Anda menekan Cek saldo. Membaca saldo tidak memakai saldo.</p></div><button type="button" class="btn sm primary" id="aiBalanceBtn">Cek saldo</button></header>
+            <div class="aistats">
+              <section class="astat" aria-labelledby="aStatBalanceT">
+                <h4 id="aStatBalanceT">Saldo kredit</h4>
+                <div class="astat-num" id="aBalanceNum">–</div>
+                <div class="astat-note small" id="aBalanceNote" role="status">Belum dicek. Tekan Cek saldo.</div>
+              </section>
+              <section class="astat" aria-labelledby="aStatFreeT">
+                <h4 id="aStatFreeT">Kredit gratis bulan ini</h4>
+                <div class="donutbox" id="aFreeDonut"></div>
+                <div class="astat-note small" id="aFreeNote">Belum dicek.</div>
+              </section>
+              <section class="astat" aria-labelledby="aStatUseT">
+                <h4 id="aStatUseT">Panggilan AI hari ini</h4>
+                <div class="donutbox" id="aUseDonut"></div>
+                <div class="astat-note small" id="aUseNote"></div>
+              </section>
+            </div>
+            <div class="ausage">
+              <div class="small muted" style="font-weight:600">Panggilan AI 7 hari terakhir</div>
+              <div class="abars" id="aBars"></div>
+              <details class="tbl"><summary>Lihat sebagai tabel</summary><div id="aBarsTable"></div></details>
+            </div>
+          </div>
+
+          <div class="card">
+            <header class="aihead"><span class="aistep" aria-hidden="true">3</span><div><h3>Model dan alamat</h3><p class="small muted">Biarkan alamat kosong: bot memakai Ollama Cloud di https://ollama.com.</p></div></header>
             <div class="aigrid">
               <div class="aifield"><label for="aiModel">Model<small>Model cloud Ollama memakai kredit pemakaian. Tes 15 Nov 2026: gemma4:31b, gpt-oss:20b, gpt-oss:120b dan glm-5.3-flash semuanya meminta kredit walau akunnya baru. Model lama sudah dipensiunkan Ollama, jadi pakai tombol Tes untuk memastikan.</small></label><input class="f" id="aiModel" name="aiModel" list="aiModels" placeholder="gemma4:31b"><datalist id="aiModels"></datalist></div>
-              <div class="aifield"><label for="aiHost">Alamat Ollama<small>Kosong = Ollama Cloud (memakai kunci). Isi http://127.0.0.1:11434 untuk AI lokal gratis di PC ini: Update ChatBot Prema memasangnya dan mengisi kolom ini sendiri.</small></label><input class="f" id="aiHost" name="aiHost" placeholder="https://ollama.com"></div>
+              <div class="aifield"><label for="aiHost">Alamat Ollama<small>Biarkan kosong untuk Ollama Cloud. Hanya alamat https yang diterima; alamat komputer sendiri (localhost) ditolak.</small></label><input class="f" id="aiHost" name="aiHost" placeholder="https://ollama.com"></div>
             </div>
             <div class="row" style="margin-top:12px;gap:10px"><button type="button" class="btn" id="aiTest">Tes koneksi</button></div>
             <div class="small" id="aiTestOut" style="margin-top:10px" aria-live="polite"></div>
           </div>
 
           <div class="card">
-            <header class="aihead"><span class="aistep" aria-hidden="true">3</span><div><h3>Gaya bicara dan contoh</h3><p class="small muted">Cara Mawar berbicara dan contoh chat yang ditiru AI.</p></div></header>
+            <header class="aihead"><span class="aistep" aria-hidden="true">4</span><div><h3>Gaya bicara dan contoh</h3><p class="small muted">Cara Mawar berbicara dan contoh chat yang ditiru AI.</p></div></header>
             <details class="aidetails"><summary>Ubah instruksi <span class="small muted" id="aiPromptState"></span></summary>
               <div class="aifield" style="margin-top:10px"><label for="aiChatPrompt">Siapa Mawar & gaya bicaranya<small>Mode AI. Tulis seperti memberi arahan ke karyawan baru: perannya, gaya bahasa, apa yang ditanyakan ke pelanggan. Aturan tetap (hanya dari data toko, tanpa harga, tanpa janji tanggal, tanpa teknik yang tidak dilayani) selalu ditambahkan otomatis. {bot} dan {cs} diganti nama di atas.</small></label><textarea class="f" id="aiChatPrompt" name="aiChatPrompt" rows="6"></textarea></div>
               <div class="aifield" style="margin-top:14px"><label for="aiChatExamples">Contoh percakapan yang bagus<small>Mode AI. Beberapa contoh chat seperti yang diinginkan owner ("Pelanggan: …" lalu "{bot}: …"). AI meniru cara bicaranya; faktanya tetap dari Pengetahuan. Kosongkan untuk kembali ke contoh bawaan.</small></label><textarea class="f" id="aiChatExamples" name="aiChatExamples" rows="8"></textarea></div>
@@ -834,13 +825,13 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           </div>
 
           <div class="card">
-            <header class="aihead"><span class="aistep" aria-hidden="true">4</span><div><h3>Batas pemakaian</h3><p class="small muted">Melindungi jatah AI dari lonjakan dan menjaga bot tidak menggantung.</p></div></header>
+            <header class="aihead"><span class="aistep" aria-hidden="true">5</span><div><h3>Batas pemakaian</h3><p class="small muted">Melindungi jatah AI dari lonjakan dan menjaga bot tidak menggantung.</p></div></header>
             <div class="aigrid">
               <div class="aifield"><label for="aiPerCustomer">Per pelanggan<small>Panggilan AI per pelanggan per 10 menit.</small></label><div class="aiunit"><input class="f" type="number" id="aiPerCustomer" name="aiPerCustomer" min="1" max="500"><span>panggilan</span></div></div>
               <div class="aifield"><label for="aiTotal">Seluruh bot<small>Panggilan AI per menit (melindungi kuota dari spam).</small></label><div class="aiunit"><input class="f" type="number" id="aiTotal" name="aiTotal" min="1" max="1000"><span>per menit</span></div></div>
               <div class="aifield"><label for="aiTimeout">Batas waktu jawaban<small>Lewat dari ini bot diam untuk pesan itu. Naikkan kalau internet atau AI-nya lambat.</small></label><div class="aiunit"><input class="f" type="number" id="aiTimeout" name="aiTimeout" min="10" max="180"><span>detik</span></div></div>
             </div>
-            <label class="lb lb-check"><input type="checkbox" id="aiRewrite" name="aiRewrite"><span>Boleh satu panggilan AI tambahan kalau balasannya ditahan penjaga<small>Bawaan mati: satu pesan pelanggan = satu panggilan AI, supaya cepat dan hemat (penting untuk AI lokal di CPU). Kalau dinyalakan, balasan yang ditahan penjaga (harga, angka, link di luar data) atau JSON rusak diminta ditulis ulang sekali. Kalau mati, pesan seperti itu diserahkan ke CS dengan alasan "balasan AI ditahan penjaga".</small></span></label>
+            <label class="lb lb-check"><input type="checkbox" id="aiRewrite" name="aiRewrite"><span>Boleh satu panggilan AI tambahan kalau balasannya ditahan penjaga<small>Bawaan mati: satu pesan pelanggan = satu panggilan AI, supaya cepat dan hemat saldo. Kalau dinyalakan, balasan yang ditahan penjaga (harga, angka, link di luar data) atau JSON rusak diminta ditulis ulang sekali. Kalau mati, pesan seperti itu diserahkan ke CS dengan alasan "balasan AI ditahan penjaga".</small></span></label>
             <label class="lb lb-check"><input type="checkbox" id="aiTrim" name="aiTrim"><span>Hemat token: kirim hanya info toko dan tanya-jawab yang berkaitan dengan pesan pelanggan<small>Prompt jadi sekitar sepertiga lebih pendek, jadi jatah kunci AI lebih awet. Kalau AI merasa datanya kurang, ia otomatis diulang dengan data lengkap. Matikan kalau jawaban terasa kurang lengkap.</small></span></label>
           </div>
 
@@ -1124,7 +1115,7 @@ function setupNavigation() {
   }
   $('#tplHeading').textContent = 'Sapaan & pesan otomatis';
   $('#tplHint').textContent = 'Ubah kata pembuka, pesan menunggu CS, dan petunjuk media di sini. Jawaban pelanggan diatur di Pengetahuan dan Produk; gaya bicara di Atur AI.';
-  $('#aiModeHint').textContent = 'Atur cara AI berbicara kepada pelanggan, contoh percakapan, serta koneksi Ollama. Isi informasi toko di Pengetahuan, rincian barang di Produk, dan penawaran yang sedang berlaku di Promo.';
+  $('#aiModeHint').textContent = 'Mawar memakai Ollama Cloud dengan satu kunci API dari ollama.com. Setiap balasan memotong saldo kredit akun Ollama Anda. Isi informasi toko di Pengetahuan, rincian barang di Produk, dan penawaran di Promo.';
 }
 let page = 'ringkasan';
 function go(p) {
@@ -2122,47 +2113,96 @@ $$('#logFilters .chip').forEach((b) => b.onclick = () => { logSource = b.dataset
 $('#logSearch').oninput = () => { clearTimeout(window.logSearchTimer); window.logSearchTimer = setTimeout(loadLog, 300); };
 
 let settingsLoaded = false;
-const keyClock = (iso) => new Date(iso).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' });
-function keyStateLabel(k) {
-  if (k.state === 'aktif') return 'sedang dipakai';
-  if (k.state === 'siap') return 'cadangan, siap dipakai';
-  if (k.state === 'habis') return `habis jatah, dicoba lagi pukul ${keyClock(k.until)}`;
-  if (k.state === 'sibuk') return `dibatasi sementara, dicoba lagi pukul ${keyClock(k.until)}`;
-  if (k.state === 'ditolak') return `ditolak Ollama, ganti kuncinya (dicoba lagi pukul ${keyClock(k.until)})`;
-  return '';
-}
 const setAiDirty = (dirty) => $('#aiDirty').classList.toggle('hidden', !dirty);
-const KEY_SHORT = { aktif: 'Sedang dipakai', siap: 'Cadangan', habis: 'Habis jatah', sibuk: 'Dibatasi sementara', ditolak: 'Ditolak', kosong: 'Kosong' };
-const KEY_FIELDS = ['key', 'key2', 'key3', 'key4'];
-const keyEditing = new Set();
-function setKeyEditor(slot, open) {
-  const area = $(`[data-key-edit-area="${slot}"]`);
+const KEY_SHORT = { siap: 'Siap dipakai', habis: 'Saldo habis', sibuk: 'Dibatasi sementara', ditolak: 'Ditolak', kosong: 'Belum diisi' };
+let keyEditing = false;
+function setKeyEditor(open) {
+  const area = $('#aiKeyEditArea');
   area.dataset.open = open ? 'true' : 'false';
   area.inert = !open;
 }
-function renderAi(ai) {
-  $('#aiState').innerHTML = ai.enabled
-    ? `<span class="pill good"><span class="dot"></span>aktif · ${esc(ai.model)}</span>`
-    : '<span class="pill warn">belum terhubung · jawaban AI belum tersedia</span>';
-  for (const k of ai.keys || []) {
-    const empty = k.state === 'kosong';
-    const editing = keyEditing.has(k.slot);
-    $(`[data-key-row="${k.slot}"]`).dataset.state = k.state;
-    const pill = $(`[data-key-state="${k.slot}"]`);
-    pill.textContent = KEY_SHORT[k.state] || '';
-    pill.title = keyStateLabel(k);
-    const where = k.source === 'pengaturan' ? 'dari Pengaturan' : 'dari file .env';
-    const said = k.message ? ` · jawaban Ollama: ${k.status ? k.status + ' ' : ''}"${k.message}"` : '';
-    const note = ['habis', 'sibuk', 'ditolak'].includes(k.state) ? ` · ${keyStateLabel(k)}${said}` : '';
-    $(`[data-key-meta="${k.slot}"]`).textContent = empty ? 'Belum ada kunci. Tempel kunci dari ollama.com → Settings → Keys.' : `${k.masked} · ${where}${note}`;
-    setKeyEditor(k.slot, empty || editing);
-    $(`[data-key-use="${k.slot}"]`).classList.toggle('hidden', empty || k.state === 'aktif');
-    $(`[data-key-test="${k.slot}"]`).classList.toggle('hidden', empty);
-    $(`[data-key-edit="${k.slot}"]`).classList.toggle('hidden', empty || editing);
-    $(`[data-key-remove]:is([data-key-remove="${KEY_FIELDS[k.slot - 1]}"])`).classList.toggle('hidden', k.source !== 'pengaturan');
+const usd = (n) => n == null ? '–' : '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const clockOf = (iso) => iso ? new Date(iso).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }) : '';
+const DONUT_R = 40, DONUT_C = 2 * Math.PI * DONUT_R;
+function donutSvg(parts, center, label) {
+  const total = parts.reduce((sum, p) => sum + p.value, 0);
+  let offset = 0;
+  const arcs = total > 0 ? parts.filter((p) => p.value > 0).map((p) => {
+    const length = p.value / total * DONUT_C;
+    const arc = `<circle cx="50" cy="50" r="${DONUT_R}" fill="none" stroke="${p.color}" stroke-width="12" stroke-dasharray="${length.toFixed(2)} ${(DONUT_C - length).toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}" transform="rotate(-90 50 50)"/>`;
+    offset += length;
+    return arc;
+  }).join('') : '';
+  return `<svg viewBox="0 0 100 100" role="img" aria-label="${esc(label)}"><circle cx="50" cy="50" r="${DONUT_R}" fill="none" stroke="var(--grid)" stroke-width="12"/>${arcs}<text x="50" y="50" text-anchor="middle" dominant-baseline="central" class="donut-center">${esc(center)}</text></svg>`;
+}
+function renderBalance(b) {
+  const num = $('#aBalanceNum'), note = $('#aBalanceNote'), freeNote = $('#aFreeNote');
+  num.className = 'astat-num';
+  note.className = 'astat-note small';
+  if (!b) {
+    num.textContent = '–';
+    note.textContent = 'Belum dicek. Tekan Cek saldo.';
+    $('#aFreeDonut').innerHTML = donutSvg([], '–', 'Kredit gratis belum dicek');
+    freeNote.textContent = 'Belum dicek.';
+    return;
   }
-  $('#aiLocalNote').classList.toggle('hidden', !ai.local);
+  if (!b.ok) {
+    num.textContent = '–';
+    note.className = 'astat-note small tone-bad';
+    note.textContent = b.message || 'Saldo tidak dapat dibaca.';
+    return;
+  }
+  const bought = b.purchased?.balanceUsd ?? null;
+  const free = b.included ?? null;
+  num.textContent = usd(bought);
+  const empty = (bought ?? 0) <= 0 && (free?.balanceUsd ?? 0) <= 0;
+  note.className = 'astat-note small ' + (empty ? 'tone-warn' : 'tone-good');
+  note.textContent = empty
+    ? `Saldo nol (dicek ${clockOf(b.checkedAt)}). Mawar tidak bisa menjawab sampai kredit diisi di ollama.com → Settings → Billing.`
+    : `Dicek pukul ${clockOf(b.checkedAt)}. Membaca saldo tidak memakai saldo.`;
+  const allowance = free?.allowanceUsd ?? 0;
+  if (allowance > 0) {
+    const left = Math.max(0, Math.min(allowance, free.balanceUsd ?? 0));
+    $('#aFreeDonut').innerHTML = donutSvg([{ value: left, color: 'var(--series)' }, { value: allowance - left, color: 'var(--warn)' }], Math.round(left / allowance * 100) + '%', `Kredit gratis tersisa ${usd(left)} dari ${usd(allowance)}`);
+    freeNote.textContent = `${usd(left)} tersisa dari ${usd(allowance)}${free.period ? ' · ' + free.period : ''}`;
+  } else {
+    $('#aFreeDonut').innerHTML = donutSvg([], '–', 'Akun ini tidak punya jatah gratis');
+    freeNote.textContent = 'Akun ini tidak punya jatah gratis. Pemakaian dibayar dari saldo kredit.';
+  }
+}
+const DAY_SHORT = ['Min', 'Sen', 'Sel', 'Rab', 'Kam', 'Jum', 'Sab'];
+function renderUsage(u) {
+  const t = u?.today ?? { calls: 0, failed: 0 };
+  const ok = Math.max(0, t.calls - t.failed);
+  $('#aUseDonut').innerHTML = donutSvg([{ value: ok, color: 'var(--series)' }, { value: t.failed, color: 'var(--bad)' }], String(t.calls), `Hari ini ${ok} panggilan AI berhasil dan ${t.failed} gagal`);
+  $('#aUseNote').textContent = t.calls ? `${ok} berhasil · ${t.failed} gagal` : 'Belum ada panggilan AI hari ini.';
+  const days = u?.days ?? [];
+  const top = Math.max(1, ...days.map((d) => d.calls));
+  $('#aBars').innerHTML = days.map((d) => {
+    const when = new Date(d.date + 'T12:00:00');
+    const okPart = Math.max(0, d.calls - d.failed);
+    return `<div class="abar" title="${esc(d.date)}: ${d.calls} panggilan, ${d.failed} gagal"><span class="abar-n">${d.calls}</span><div class="abar-col"><i class="abar-fail" style="height:${d.failed / top * 100}%"></i><i class="abar-ok" style="height:${okPart / top * 100}%"></i></div><span class="abar-d">${DAY_SHORT[when.getDay()]}</span></div>`;
+  }).join('');
+  $('#aBarsTable').innerHTML = table(['Tanggal', 'Panggilan', 'Gagal'], days.slice().reverse().map((d) => [d.date, d.calls, d.failed]));
+}
+function renderAi(ai) {
+  const k = ai.keyStatus || { state: ai.enabled ? 'siap' : 'kosong' };
+  $('#aiState').innerHTML = !ai.enabled
+    ? '<span class="pill warn">belum ada kunci · jawaban AI belum tersedia</span>'
+    : k.state === 'siap'
+      ? `<span class="pill good"><span class="dot"></span>aktif · ${esc(ai.model)}</span>`
+      : `<span class="pill warn"><span class="dot"></span>${esc(KEY_SHORT[k.state] || 'perlu dicek')} · jawaban AI terganggu</span>`;
+  const empty = k.state === 'kosong' || !ai.enabled;
+  $('#aiKeyRow').dataset.state = empty ? 'kosong' : k.state;
+  $('#aiKeyState').textContent = KEY_SHORT[empty ? 'kosong' : k.state] || '';
+  const where = ai.keySource === 'pengaturan' ? 'dari Pengaturan' : 'dari file .env';
+  const said = !empty && ['habis', 'sibuk', 'ditolak'].includes(k.state) && k.message ? ` · jawaban Ollama: ${k.status ? k.status + ' ' : ''}"${k.message}"` : '';
+  $('#aiKeyMeta').textContent = empty ? 'Belum ada kunci. Tempel kunci dari ollama.com → Settings → Keys.' : `${ai.keyMasked} · ${where}${said}`;
+  setKeyEditor(empty || keyEditing);
+  $('#aiKeyEdit').classList.toggle('hidden', empty || keyEditing);
+  $('#aiKeyRemove').classList.toggle('hidden', ai.keySource !== 'pengaturan');
   $('#aiPromptState').textContent = ai.promptsChanged || ai.chatPromptChanged ? '· instruksi diubah tim' : '· bawaan';
+  renderBalance(ai.balanceLast);
   if (!document.activeElement?.closest('#aiForm')) {
     $('#aiForm [name=aiModel]').value = ai.model || '';
     $('#aiForm [name=aiHost]').value = ai.hostSet ? ai.host : '';
@@ -2171,64 +2211,41 @@ function renderAi(ai) {
     $('#aiForm [name=aiPerCustomer]').value = ai.perCustomer ?? '';
     $('#aiForm [name=aiTotal]').value = ai.total ?? '';
     $('#aiForm [name=aiTimeout]').value = ai.timeoutSeconds ?? '';
-    $('#aiForm [name=aiKeyCooldown]').value = ai.keyCooldownMinutes ?? '';
     $('#aiForm [name=aiTrim]').checked = ai.trimKnowledge !== false;
     $('#aiForm [name=aiRewrite]').checked = ai.rewrite === true;
   }
 }
-async function loadAi() { renderAi(await api('/ai')); }
+async function loadAi() {
+  renderAi(await api('/ai'));
+  try { renderUsage(await api('/ai/usage')); } catch (err) { renderUsage(null); }
+}
 $('#aiForm').addEventListener('input', () => setAiDirty(true));
 $('#aiForm').onsubmit = async (e) => {
   e.preventDefault();
-  const f = e.target, body = { model: f.aiModel.value, host: f.aiHost.value, chatPrompt: f.aiChatPrompt.value, chatExamples: f.aiChatExamples.value, perCustomer: f.aiPerCustomer.value, total: f.aiTotal.value, timeoutSeconds: f.aiTimeout.value, keyCooldownMinutes: f.aiKeyCooldown.value, trimKnowledge: f.aiTrim.checked, rewrite: f.aiRewrite.checked };
-  ['key', 'key2', 'key3', 'key4'].forEach((name, index) => { if (f[`aiKey${index + 1}`].value.trim()) body[name] = f[`aiKey${index + 1}`].value; });
-  try { const saved = await api('/ai', { method:'PUT', body: JSON.stringify(body) }); keyEditing.clear(); setAiDirty(false); renderAi(saved); [1, 2, 3, 4].forEach((n) => { f[`aiKey${n}`].value = ''; }); toast('Pengaturan AI tersimpan dan langsung berlaku'); loadStatus(); }
+  const f = e.target, body = { model: f.aiModel.value, host: f.aiHost.value, chatPrompt: f.aiChatPrompt.value, chatExamples: f.aiChatExamples.value, perCustomer: f.aiPerCustomer.value, total: f.aiTotal.value, timeoutSeconds: f.aiTimeout.value, trimKnowledge: f.aiTrim.checked, rewrite: f.aiRewrite.checked };
+  if (f.aiKey1.value.trim()) body.aiKey1 = f.aiKey1.value;
+  try { const saved = await api('/ai', { method:'PUT', body: JSON.stringify(body) }); keyEditing = false; setAiDirty(false); renderAi(saved); f.aiKey1.value = ''; toast('Pengaturan AI tersimpan dan langsung berlaku'); loadStatus(); }
   catch (err) {                                 }
 };
-const TEST_CLASS = { ok:'good', habis:'warn', ditolak:'bad', sibuk:'warn', timeout:'warn', tidak_terhubung:'warn', lainnya:'bad' };
-async function runKeyTest(slot) {
-  const box = $(`[data-key-test-result="${slot}"]`), button = $(`[data-key-test="${slot}"]`);
-  box.className = 'keytest small muted';
-  box.textContent = 'Mengetes… (maksimal 20 detik)';
+$('#aiBalanceBtn').onclick = async (e) => {
+  const button = e.currentTarget;
   button.disabled = true;
-  try {
-    const { result, ai } = await api(`/ai/key/${slot}/test`, { method:'POST', body:'{}' });
-    box.className = `keytest small tone-${TEST_CLASS[result.reason] || 'warn'}`;
-    box.innerHTML = `<b>${result.ok ? '✓' : '✗'} ${esc(result.message)}</b>${result.advice ? `<div>${esc(result.advice)}</div>` : ''}`;
-    renderAi(ai);
-    return result;
-  } catch (err) {
-    box.className = 'keytest small tone-bad';
-    box.textContent = 'Tes gagal: ' + err.message;
-    return null;
-  } finally { button.disabled = false; }
-}
-$$('[data-key-test]').forEach((button) => button.onclick = () => runKeyTest(Number(button.dataset.keyTest)));
-$('#aiTestAll').onclick = async (e) => {
-  e.target.disabled = true;
-  const slots = $$('[data-key-row]').filter((row) => row.dataset.state !== 'kosong').map((row) => Number(row.dataset.keyRow));
-  if (!slots.length) toast('Belum ada kunci yang diisi');
-  const results = [];
-  for (const slot of slots) results.push(await runKeyTest(slot));
-  const good = results.filter((r) => r?.ok).length;
-  if (slots.length) toast(`${good} dari ${slots.length} kunci bisa dipakai`);
-  e.target.disabled = false;
+  button.textContent = 'Membaca saldo…';
+  try { renderBalance(await api('/ai/balance', { method:'POST', body:'{}' })); }
+  catch (err) { renderBalance({ ok: false, message: 'Saldo tidak dapat dibaca: ' + err.message }); }
+  finally { button.disabled = false; button.textContent = 'Cek saldo'; }
 };
-$$('[data-key-use]').forEach((button) => button.onclick = async () => {
-  try { renderAi(await api(`/ai/key/${button.dataset.keyUse}/use`, { method:'POST', body: '{}' })); toast(`Kunci ${button.dataset.keyUse} dipakai sekarang`); loadStatus(); }
+$('#aiKeyEdit').onclick = () => {
+  keyEditing = true;
+  setKeyEditor(true);
+  $('#aiKeyEdit').classList.add('hidden');
+  $('#aiForm [name=aiKey1]').focus();
+};
+$('#aiKeyRemove').onclick = async () => {
+  if (!confirm('Hapus kunci API Ollama ini dari Pengaturan? Mawar berhenti menjawab sampai kunci baru diisi.')) return;
+  try { keyEditing = false; renderAi(await api('/ai', { method:'PUT', body: JSON.stringify({ aiKey1: '' }) })); toast('Kunci dihapus'); loadStatus(); }
   catch (err) {}
-});
-$$('[data-key-edit]').forEach((button) => button.onclick = () => {
-  const slot = Number(button.dataset.keyEdit);
-  keyEditing.add(slot);
-  setKeyEditor(slot, true);
-  button.classList.add('hidden');
-  $(`[name=aiKey${slot}]`).focus();
-});
-$$('[data-key-remove]').forEach((button) => button.onclick = async () => {
-  if (!confirm('Hapus kunci API Ollama ini dari Pengaturan?')) return;
-  renderAi(await api('/ai', { method:'PUT', body: JSON.stringify({ [button.dataset.keyRemove]: '' }) })); toast('Kunci dihapus');
-});
+};
 $('#aiPromptReset').onclick = async () => {
   if (!confirm('Kembalikan semua instruksi AI ke bawaan? Instruksi yang diubah tim akan hilang.')) return;
   try { renderAi(await api('/ai', { method:'PUT', body: JSON.stringify({ chatPrompt: '', chatExamples: '', openingPrompt: '', answerPrompt: '' }) })); toast('Instruksi kembali ke bawaan'); }

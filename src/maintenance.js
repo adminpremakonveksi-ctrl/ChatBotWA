@@ -11,7 +11,7 @@ import { forgetTemplates } from './bot/replies.js';
 import { loadAiSettings } from './ai-settings.js';
 import { loadSettings } from './settings.js';
 import { config } from './config.js';
-import { db, getSetting, now, setSetting } from './db.js';
+import { db, getSetting, now, run, setSetting } from './db.js';
 import { logger } from './logger.js';
 import { pruneRetryMessages } from './delivery.js';
 
@@ -222,7 +222,7 @@ export async function recap({ manager, bot }) {
 export function startMaintenance({ manager, bot }) {
     const jobs = [
         { name: 'backup', at: () => config.maintenance.backupAt, run: () => backup().then((r) => `${r.file} (${r.removed} lama dihapus)`) },
-        { name: 'prune', at: () => config.maintenance.backupAt, run: async () => { pruneRetryMessages(); return JSON.stringify({ ...prune(config.maintenance.logKeepDays), aktivitas: pruneActivity(config.maintenance.logKeepDays), error: pruneErrors(14) }); } },
+        { name: 'prune', at: () => config.maintenance.backupAt, run: async () => { pruneRetryMessages(); run(`DELETE FROM ai_usage_daily WHERE date < date('now', '-90 days')`); return JSON.stringify({ ...prune(config.maintenance.logKeepDays), aktivitas: pruneActivity(config.maintenance.logKeepDays), error: pruneErrors(14) }); } },
         { name: 'recap', at: () => config.recap.at, skipSunday: true, run: () => recap({ manager, bot }) },
     ];
 

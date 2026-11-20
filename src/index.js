@@ -20,12 +20,11 @@ import { logger } from './logger.js';
 import { errorsSince, latestErrorId } from './errors.js';
 import { describeRequest, listActivity, recordActivity } from './activity.js';
 import { WORD_LISTS, addWord, removeWord, updateWord, wordRows } from './bot/words.js';
-import { chooseKey } from './ai-keys.js';
 import { aiSettings, listOllamaModels, loadAiSettings, updateAiSettings } from './ai-settings.js';
 import { classifyWithOllama } from './bot/classify-ollama.js';
-import { testKey } from './ai-key-test.js';
+import { checkAiBalance } from './ai-balance.js';
+import { aiUsage } from './ai-usage.js';
 import { startAiRecovery } from './ai-recovery.js';
-import { applyLocalAiMarker } from './local-ai.js';
 import { startAlerts } from './alerts.js';
 import { errorSummary } from './error-summary.js';
 import { guideOf } from './errors.js';
@@ -409,16 +408,8 @@ app.get('/settings', wrap(async (req, res) => {
 
 app.get('/ai', wrap(async (req, res) => res.json(aiSettings())));
 
-app.post('/ai/key/:slot/test', wrap(async (req, res) => {
-    const result = await testKey(req.params.slot);
-
-    res.json({ result, ai: aiSettings() });
-}));
-
-app.post('/ai/key/:slot/use', wrap(async (req, res) => {
-    chooseKey(req.params.slot);
-    res.json(aiSettings());
-}));
+app.post('/ai/balance', wrap(async (req, res) => res.status(200).json(await checkAiBalance())));
+app.get('/ai/usage', wrap(async (req, res) => res.json(aiUsage())));
 
 app.put('/ai', wrap(async (req, res) => {
     const settings = updateAiSettings(req.body ?? {});
@@ -428,7 +419,7 @@ app.put('/ai', wrap(async (req, res) => {
 }));
 
 app.post('/ai/test', wrap(async (req, res) => {
-    if (!aiProvider()) throw Object.assign(new Error('Isi dulu kunci API Ollama (atau alamat Ollama lokal), lalu Simpan'), { statusCode: 422 });
+    if (!aiProvider()) throw Object.assign(new Error('Isi dulu kunci API Ollama, lalu Simpan'), { statusCode: 422 });
 
     const models = await listOllamaModels();
     const text = String(req.body?.text || 'mas, menawi kulo mundhut kaos saged dikintun dumugi Makassar?');
@@ -636,7 +627,6 @@ async function main() {
     describeDatabase();
     loadSettings();
     loadAiSettings();
-    await applyLocalAiMarker();
     const released = releaseAutoHandovers();
     if (released.length) logger.info({ chat: released.length }, 'chat dikembalikan ke bot: yang dikira CS ternyata pesan otomatis');
 

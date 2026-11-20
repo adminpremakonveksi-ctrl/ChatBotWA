@@ -615,6 +615,35 @@ CREATE TABLE IF NOT EXISTS ai_scenarios (
             CREATE INDEX error_log_last ON error_log(last_at);`);
         },
     },
+    {
+        id: '027_single_cloud_key_and_usage',
+        up(db) {
+            const read = (key) => db.prepare('SELECT value FROM settings WHERE "key" = ?').get(key)?.value ?? '';
+            const keys = [1, 2, 3, 4].map((slot) => read(`ai:ollama_key${slot === 1 ? '' : `_${slot}`}`));
+            let working = 0;
+            try {
+                const state = JSON.parse(read('ai:key_state') || 'null');
+                const candidate = Number(state?.current ?? state?.working ?? (Number.isInteger(state?.pinned) ? state.pinned + 1 : 0));
+                if (candidate >= 1 && candidate <= 4 && keys[candidate - 1]) working = candidate - 1;
+            } catch {}
+            if (working === 0) working = keys.findIndex(Boolean);
+            const key = working >= 0 ? keys[working] : '';
+            const write = db.prepare('INSERT INTO settings ("key", value, updated_at) VALUES (?, ?, ?) ON CONFLICT("key") DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at');
+            if (key) write.run('ai:ollama_key', key, stamp());
+            else db.prepare('DELETE FROM settings WHERE "key" = ?').run('ai:ollama_key');
+            for (const name of ['ai:ollama_key_2', 'ai:ollama_key_3', 'ai:ollama_key_4', 'ai:key_state', 'ai:key_cooldown_min']) db.prepare('DELETE FROM settings WHERE "key" = ?').run(name);
+            let local = false;
+            try {
+                const host = new URL(read('ai:ollama_host')).hostname.toLowerCase().replace(/^\[|\]$/g, '');
+                local = host === 'localhost' || host === '::1' || host === '0.0.0.0' || /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+            } catch {}
+            if (local) db.prepare('DELETE FROM settings WHERE "key" = ?').run('ai:ollama_host');
+            if (read('ai:ollama_model') === 'llama3.2:3b') db.prepare('DELETE FROM settings WHERE "key" = ?').run('ai:ollama_model');
+            const timeout = Number(read('ai:timeout_s')) * 1000;
+            if (local && (timeout === 180000 || timeout > 120000)) db.prepare('DELETE FROM settings WHERE "key" = ?').run('ai:timeout_s');
+            db.exec(`CREATE TABLE IF NOT EXISTS ai_usage_daily (date TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0)`);
+        },
+    },
 ];
 
 export function addAwayMessage(db) {

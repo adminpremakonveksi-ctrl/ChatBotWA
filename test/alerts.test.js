@@ -9,7 +9,7 @@ import { getSetting, setSetting } from '../src/db.js';
 import { latestErrorId, recordError } from '../src/errors.js';
 import { currentSettings, updateSettings } from '../src/settings.js';
 
-const KEYS_OUT = 'semua kunci AI sudah dicek satu per satu dan semuanya habis jatahnya';
+const KEYS_OUT = 'kunci AI kehabisan kuota; bot mencoba lagi sesuai aturan';
 
 const fixture = ({ state = 'connected', failSend = false } = {}) => {
     const sent = [];
@@ -39,7 +39,7 @@ test('only known action-level problems become alerts, once per cause', () => {
         return undefined;
     };
     entry(KEYS_OUT);
-    entry('kunci AI abc1 ditolak Ollama (401)');
+    entry('kunci AI ditolak Ollama; bot mencoba lagi sesuai aturan');
     entry('sesuatu yang belum pernah terjadi');
     entry('Ada versi baru? bot ini belum versi terbaru');
     entry(KEYS_OUT);
@@ -63,7 +63,7 @@ test('a cause already sent is not sent again before six hours pass', () => {
     assert.equal(actionAlerts(entries, { 'Masalah A': at - REPEAT_AFTER_MS - 1 }, at).length, 1);
 });
 
-test('the owner gets one message per number when keys run out, then nothing more for the same cause', async () => {
+test('the owner gets one message per number when the single key runs out, then nothing more for the same cause', async () => {
     reset();
     const { manager, bot, sent } = fixture();
     recordError({ level: 'error', message: KEYS_OUT });

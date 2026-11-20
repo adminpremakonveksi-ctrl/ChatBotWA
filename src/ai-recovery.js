@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-import { pickKey } from './ai-keys.js';
+import { currentKey } from './ai-keys.js';
 import { lastOllamaCall, ollamaEnabled, ollamaJson } from './bot/classify-ollama.js';
 import { countAiFailures, releaseAiFailures } from './bot/store.js';
 import { healed } from './heal-log.js';
@@ -17,7 +17,7 @@ export const resetProbe = () => {
     probeState.at = 0;
 };
 
-export const aiIsUsable = () => ollamaEnabled() && Boolean(pickKey()) && lastOllamaCall()?.ok !== false;
+export const aiIsUsable = () => ollamaEnabled() && Boolean(currentKey()) && lastOllamaCall()?.ok !== false;
 
 export function recoverAiHandovers() {
     if (!aiIsUsable()) return 0;
@@ -31,7 +31,7 @@ export function recoverAiHandovers() {
 export const needsProbe = () => countAiFailures() > 0 || lastOllamaCall()?.ok === false;
 
 export async function probeAi({ fetchImpl, now = Date.now() } = {}) {
-    if (!ollamaEnabled() || !pickKey()) return 'dilewati';
+    if (!ollamaEnabled() || !currentKey()) return 'dilewati';
     if (now - probeState.at < PROBE_EVERY_MS) return 'baru dicek';
     probeState.at = now;
 
