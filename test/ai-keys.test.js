@@ -95,6 +95,7 @@ test('Cek saldo reads the balance by hand and the page draws the usage donut and
     assert.match(page, /api\('\/ai\/balance', \{ method:'POST'/);
     assert.match(page, /api\('\/ai\/usage'\)/);
     assert.match(page, /function donutSvg/);
+    assert.match(page, /function periodText/, 'Ollama sends the period as an object with from and until');
     for (const id of ['aBalanceNum', 'aFreeDonut', 'aUseDonut', 'aBars', 'aBarsTable']) assert.match(section, new RegExp(`id="${id}"`));
     assert.match(page, /Membaca saldo tidak memakai saldo/);
 });

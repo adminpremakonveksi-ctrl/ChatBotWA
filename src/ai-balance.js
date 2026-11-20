@@ -11,6 +11,11 @@ const number = (value) => {
 };
 const validNumberField = (objectValue, key) => objectValue?.[key] == null || number(objectValue[key]) !== null;
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
+const periodOf = (value) => {
+    if (typeof value === 'string') return value;
+    if (object(value) && typeof value.from === 'string' && typeof value.until === 'string') return { from: value.from, until: value.until };
+    return null;
+};
 const save = (value) => {
     setSetting('ai:balance_last', JSON.stringify(value));
     return value;
@@ -31,12 +36,12 @@ export async function checkAiBalance({ fetchImpl = fetch, now = () => new Date()
         } else {
             let body;
             try { body = JSON.parse(text); } catch { body = null; }
-            const includedOk = body?.included == null || (object(body.included) && ['balance_usd', 'allowance_usd'].some((field) => body.included[field] != null) && validNumberField(body.included, 'balance_usd') && validNumberField(body.included, 'allowance_usd') && (body.included.period == null || typeof body.included.period === 'string'));
+            const includedOk = body?.included == null || (object(body.included) && ['balance_usd', 'allowance_usd'].some((field) => body.included[field] != null) && validNumberField(body.included, 'balance_usd') && validNumberField(body.included, 'allowance_usd'));
             const purchasedOk = body?.purchased == null || (object(body.purchased) && body.purchased.balance_usd != null && validNumberField(body.purchased, 'balance_usd'));
             if (!object(body) || (!body.included && !body.purchased) || !includedOk || !purchasedOk) {
                 result = { ok: false, reason: 'tidak_dikenal', message: `Bentuk jawaban saldo tidak dikenali: ${safeClip(text, key)}` };
             } else {
-                const included = object(body.included) ? { balanceUsd: number(body.included.balance_usd), allowanceUsd: number(body.included.allowance_usd), period: typeof body.included.period === 'string' ? body.included.period : null } : null;
+                const included = object(body.included) ? { balanceUsd: number(body.included.balance_usd), allowanceUsd: number(body.included.allowance_usd), period: periodOf(body.included.period) } : null;
                 const purchased = object(body.purchased) ? { balanceUsd: number(body.purchased.balance_usd) } : null;
                 result = { ok: true, checkedAt: now().toISOString(), included, purchased };
             }

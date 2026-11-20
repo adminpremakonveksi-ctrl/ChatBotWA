@@ -88,3 +88,19 @@ test('POST /ai/balance always returns HTTP 200 JSON and performs one simulated r
         await new Promise((resolve) => server.close(resolve));
     }
 });
+
+test('the real Ollama answer of 2026-11-20 is accepted: period is an object with from and until, and the purchased balance is read', async () => {
+    const real = { included: { balance_usd: 0, allowance_usd: 0, period: { from: '2026-11-20T10:30:08.052774Z', until: '2026-12-20T10:30:08.052774Z' } }, purchased: { balance_usd: 10 } };
+    const result = await checkAiBalance({ fetchImpl: async () => reply(200, real), now: () => new Date('2026-11-20T11:00:00.000Z') });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.purchased.balanceUsd, 10);
+    assert.deepEqual(result.included, { balanceUsd: 0, allowanceUsd: 0, period: { from: '2026-11-20T10:30:08.052774Z', until: '2026-12-20T10:30:08.052774Z' } });
+});
+
+test('an unusual period shape never rejects an otherwise valid balance', async () => {
+    const odd = { included: { balance_usd: 1, allowance_usd: 5, period: 12345 }, purchased: { balance_usd: 3 } };
+    const result = await checkAiBalance({ fetchImpl: async () => reply(200, odd) });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.included.period, null);
+    assert.equal(result.purchased.balanceUsd, 3);
+});

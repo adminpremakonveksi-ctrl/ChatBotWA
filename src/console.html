@@ -2122,6 +2122,11 @@ function setKeyEditor(open) {
   area.inert = !open;
 }
 const usd = (n) => n == null ? '–' : '$' + Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const periodDay = (iso) => new Date(iso).toLocaleDateString('id-ID', { day:'numeric', month:'short' });
+function periodText(p) {
+  if (typeof p === 'string') return p;
+  return p && p.from && p.until ? `${periodDay(p.from)} – ${periodDay(p.until)}` : '';
+}
 const clockOf = (iso) => iso ? new Date(iso).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }) : '';
 const DONUT_R = 40, DONUT_C = 2 * Math.PI * DONUT_R;
 function donutSvg(parts, center, label) {
@@ -2164,7 +2169,7 @@ function renderBalance(b) {
   if (allowance > 0) {
     const left = Math.max(0, Math.min(allowance, free.balanceUsd ?? 0));
     $('#aFreeDonut').innerHTML = donutSvg([{ value: left, color: 'var(--series)' }, { value: allowance - left, color: 'var(--warn)' }], Math.round(left / allowance * 100) + '%', `Kredit gratis tersisa ${usd(left)} dari ${usd(allowance)}`);
-    freeNote.textContent = `${usd(left)} tersisa dari ${usd(allowance)}${free.period ? ' · ' + free.period : ''}`;
+    freeNote.textContent = `${usd(left)} tersisa dari ${usd(allowance)}${periodText(free.period) ? ' · ' + periodText(free.period) : ''}`;
   } else {
     $('#aFreeDonut').innerHTML = donutSvg([], '–', 'Akun ini tidak punya jatah gratis');
     freeNote.textContent = 'Akun ini tidak punya jatah gratis. Pemakaian dibayar dari saldo kredit.';
