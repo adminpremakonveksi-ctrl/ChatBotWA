@@ -144,3 +144,7 @@ test('a variant fallback remembers the chart actually sent before the next size 
     }));
     assert.ok(!next.actions.some((a) => a.kind === 'size-chart'), 'regular fallback must not be sent twice');
 });
+
+test('outgoing text never asks Baileys for a link preview: the optional package is not installed, so every link logged "url generation failed" (client, 2026-11-22)', () => {
+    assert.deepEqual(Session.content({ type: 'text', text: 'Katalog kami: https://example.com/katalog' }), { text: 'Katalog kami: https://example.com/katalog', linkPreview: null });
+});

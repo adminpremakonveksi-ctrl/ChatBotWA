@@ -233,6 +233,21 @@ export class Session {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return;
             this.#onMessages(event).catch((error) => this.log.error({ err: error.message }, 'gagal memproses pesan WhatsApp'));
         });
+        socket.ev.on('messages.update', (updates) => {
+            if (this.stopping || generation !== this.generation || this.socket !== socket) return;
+            this.#onMessageUpdates(updates);
+        });
+    }
+
+    #onMessageUpdates(updates) {
+        for (const { key, update } of updates ?? []) {
+            const code = update?.status === 0 ? update.messageStubParameters?.[0] : null;
+            if (!key?.fromMe || !key.id || code == null) continue;
+            const botMessage = this.bot.isBotMessage(key.id);
+            this.log.warn({ code: String(code), messageId: key.id, chat: key.remoteJid, botMessage }, botMessage
+                ? 'WhatsApp menolak satu balasan bot ke pelanggan, jadi pesan itu mungkin tidak sampai'
+                : 'WhatsApp menolak satu pesan dari perangkat toko');
+        }
     }
 
     async #onConnectionUpdate({ connection, lastDisconnect, qr }, socket) {
@@ -498,7 +513,7 @@ export class Session {
 
     static content(action) {
         if (action.type === 'text') {
-            return { text: action.text };
+            return { text: action.text, linkPreview: null };
         }
 
         const extension = path.extname(action.file).toLowerCase();

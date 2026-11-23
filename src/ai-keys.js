@@ -23,7 +23,9 @@ export function markKey(key, status, message = '') {
     try { previous = JSON.parse(getSetting(RESULT_KEY) || 'null'); } catch {}
     const answer = { status: Number(status) || null, message: clip(message).split(key).join('[disamarkan]'), state, at: new Date().toISOString() };
     setSetting(RESULT_KEY, JSON.stringify(answer));
-    if (['habis', 'ditolak'].includes(state) && previous?.state !== state) logger.warn({ status: answer.status }, `kunci AI ${state === 'habis' ? 'kehabisan kuota' : 'ditolak Ollama'}; bot mencoba lagi sesuai aturan`);
+    if (previous?.state === state) return;
+    if (state === 'habis') logger.warn({ status: answer.status }, 'saldo Ollama habis; bot mencoba lagi sesuai aturan');
+    else if (state === 'ditolak') logger.warn({ status: answer.status }, 'kunci AI ditolak Ollama; bot mencoba lagi sesuai aturan');
 }
 
 export function keyStatus() {

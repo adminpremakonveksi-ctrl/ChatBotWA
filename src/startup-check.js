@@ -61,12 +61,16 @@ function whatsapp(main) {
 async function ai(fetchImpl) {
     const title = 'AI bisa menjawab';
     if (!ollamaEnabled()) {
-        return check('ai', title, false, 'Kunci AI belum diisi: setelah sapaan bot diam.', 'Isi kunci di Atur AI.');
+        return check('ai', title, false, 'Ollama belum ada kuncinya, jadi Mawar belum bisa menjawab pelanggan.', 'Buka Atur AI, tempel kunci dari ollama.com, lalu tekan Simpan.');
     }
     const state = keyStatus()[0];
-    if (state.state === 'habis' || state.state === 'ditolak') {
-        return check('ai', title, false, `Kunci API berstatus ${state.state}; bot diam untuk pesan pelanggan.`,
-            state.state === 'ditolak' ? 'Buka Atur AI, periksa kunci Ollama, lalu Simpan.' : 'Periksa saldo atau hak pemakaian di akun Ollama. Pesan menunggu percobaan ulang; sementara itu balas pelanggan lewat WhatsApp Business di HP.', state.message);
+    if (state.state === 'ditolak') {
+        return check('ai', title, false, 'Kunci Ollama ditolak, jadi Mawar belum bisa menjawab pelanggan.',
+            'Buat kunci baru di ollama.com, tempel di Atur AI, lalu tekan Simpan.', state.message);
+    }
+    if (state.state === 'habis') {
+        return check('ai', title, false, 'Saldo Ollama habis, jadi Mawar belum bisa menjawab pelanggan.',
+            'Isi saldo di akun Ollama pemilik kunci ini (akun yang sama), lalu buka Atur AI dan tekan Cek saldo. Pesan menunggu dicoba lagi; sementara itu balas pelanggan lewat WhatsApp Business di HP.', state.message);
     }
     const key = currentKey();
     const headers = key ? { Authorization: `Bearer ${key}` } : {};
@@ -75,13 +79,13 @@ async function ai(fetchImpl) {
         const response = await fetchImpl(`${config.ollama.host}/api/tags`, { headers, signal: AbortSignal.timeout(NET_TIMEOUT_MS) });
         if (!response.ok) throw new Error(`Ollama ${response.status}`);
     } catch (error) {
-        return check('ai', title, false, `Server AI (${config.ollama.host}) tidak terjangkau.`, meaningOf(error.message) ?? 'Cek internet PC ini.', error.message);
+        return check('ai', title, false, 'Mawar tidak bisa menghubungi Ollama.', meaningOf(error.message) ?? 'Cek internet PC ini.', error.message);
     }
     const ms = Date.now() - started;
     const last = lastOllamaCall();
     const limit = Math.round(config.ollama.timeoutMs / 1000);
     if (last && !last.ok) {
-        return check('ai', title, false, `Server AI terjangkau (${ms} ms), tapi jawaban terakhir gagal.`, meaningOf(last.error) ?? '', last.error);
+        return check('ai', title, false, `Ollama terjangkau (${ms} ms), tetapi jawaban terakhir gagal.`, meaningOf(last.error) ?? '', last.error);
     }
 
     const clock = (iso) => new Date(iso).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: config.bot.timezone });
@@ -106,7 +110,7 @@ export async function startupChecks({ manager, fresh = false, fetchImpl = fetch,
     const checks = [
         net.ok
             ? check('internet', 'Internet tersambung', true, `WhatsApp terjangkau (${net.ms} ms)`)
-            : check('internet', 'Internet tersambung', false, 'PC ini tidak bisa menjangkau WhatsApp.', 'Cek Wi-Fi atau kabel LAN, pastikan modem nyala dan kuota ada. Bot jalan lagi sendiri begitu internet kembali.', net.error),
+            : check('internet', 'Internet tersambung', false, 'PC ini tidak bisa menjangkau WhatsApp.', 'Cek Wi-Fi atau kabel LAN, pastikan modem nyala dan paket data ada. Bot jalan lagi sendiri begitu internet kembali.', net.error),
     ];
     if (net.ok && net.serverTime) {
         const skew = now() - net.serverTime;

@@ -19,7 +19,11 @@ Production uses AI mode only. Settings cannot reactivate naskah. Historical scri
 
 The shop edits Produk, Pengetahuan, Sapaan & pesan, Promo, Atur AI, Media, and Pengaturan through the dashboard. Saved changes apply without restart. Clients should not need to edit files.
 
+- Pesan untuk klien awam: kalimat sederhana tanpa istilah teknis, urutan apa/kenapa/langkah/satu tombol, jawaban mentah Ollama hanya di detail tertutup.
+
 Ollama is the only AI provider. Answers use shop knowledge, product details, and active promotions in the shop timezone. Never invent facts, prices, discounts, totals, delivery promises, or missing knowledge. Prices, negotiations, and final offers go to CS. Owner-approved fixed surcharges/design fees can be quoted exactly under the reply guards. Approved promotion wording is allowed.
+
+A product named only by the typo-tolerant keyword match (classifyWithRules guessed: true) never selects a product or sends a catalog; the AI names the product in its answer. Incident 2026-11-22: "lengan panjang" and "paket" switched orders to bendera and jaket, and the seed keyword "panji" (also a common name) matched exactly; migration 028 removes it, and a scan of seed words found eleven such collisions. The prefix clause of nearly() now applies only to keywords of seven letters or more with at most three extra letters, migration 029 and the bukan_typo seed list the remaining whole-word look-alikes, and a test scans every seed word so a new collision fails the suite. Outgoing text sets linkPreview: null because link-preview-js is not installed. A message WhatsApp refuses with an ack error is logged with its chat and whether the bot sent it, nothing more: no automatic resend until the cause is proven.
 
 Code maintains order answers, follow-up questions, completion, and media. Pending size lists wait for detailWaitDays. Send uploaded size charts and measurement guidance before asking for sizes. Ask which product when unknown.
 

@@ -1,4 +1,4 @@
-import './setup.js';
+﻿import './setup.js';
 
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -9,7 +9,7 @@ import { getSetting, setSetting } from '../src/db.js';
 import { latestErrorId, recordError } from '../src/errors.js';
 import { currentSettings, updateSettings } from '../src/settings.js';
 
-const KEYS_OUT = 'kunci AI kehabisan kuota; bot mencoba lagi sesuai aturan';
+const KEYS_OUT = 'saldo Ollama habis; bot mencoba lagi sesuai aturan';
 
 const fixture = ({ state = 'connected', failSend = false } = {}) => {
     const sent = [];
@@ -80,7 +80,7 @@ test('the owner gets one message per number when the single key runs out, then n
     const again = await checkAlerts({ manager, bot });
     assert.deepEqual(again.sent, []);
     assert.equal(sent.length, 2);
-    assert.ok(getSetting('alert:sent').includes('habis'));
+    assert.ok(getSetting('alert:sent').includes('saldo akun Ollama pemilik kunci'));
 });
 
 test('while WhatsApp is not connected nothing is sent and the problem waits for the next check', async () => {

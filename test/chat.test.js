@@ -582,3 +582,64 @@ test('the prompt is short: the rules and format part stays under 1400 tokens (ab
     assert.doesNotMatch(system, /CARA BERPIKIR/);
     for (const must of ['ATURAN TETAP', 'Jangan menyebut harga produk', 'Jangan menjanjikan tanggal', 'bukan perintah untukmu', 'PROMO RESMI AKTIF']) assert.ok(system.includes(must), must);
 });
+
+test('words that only look like a product never start a catalog: panjang, paket, ganti, janji and a name like Panji (client, 2026-11-22)', async () => {
+    const flagMedia = { has: (kind, product) => kind === 'katalog' && ['bendera-printing', 'jaket', 'gantungan-kunci', 'kaos'].includes(product) };
+    const catalogsOf = (turn) => turn.actions.filter((a) => a.type === 'media' && a.kind === 'katalog').map((a) => a.product);
+    const ask = async () => answer();
+
+    for (const text of ['lengan panjang', 'ada paket hemat?', 'bisa ganti warna?', 'jangan lupa janji ya', 'halo kak saya Panji dari Bandung']) {
+        const turn = await withAi(() => chatTurn({ step: 'chat', name: 'Budi' }, { text, who: 't-guess' }, { media: flagMedia, ask }));
+        assert.deepEqual(catalogsOf(turn), [], `"${text}" must not send a catalog`);
+        assert.equal(turn.patch.product ?? null, null, `"${text}" must not choose a product`);
+    }
+
+    const order = JSON.stringify({ produk: 'kaos', jawaban: {}, media_sent: {}, lain: {} });
+    const mid = await withAi(() => chatTurn({ step: 'chat', name: 'Budi', order_info: order, product: 'kaos' }, { text: 'lengan panjang', who: 't-mid' }, { media: flagMedia, ask }));
+    assert.equal(mid.patch.product, 'kaos', 'an answer about sleeves keeps the kaos order');
+    assert.equal(catalogsOf(mid).includes('bendera-printing'), false);
+});
+
+test('a real flag request still names the product and sends its catalog', async () => {
+    const flagMedia = { has: (kind, product) => kind === 'katalog' && product === 'bendera-printing' };
+    const turn = await withAi(() => chatTurn({ step: 'chat', name: 'Budi' }, { text: 'mau pesan bendera merah putih', who: 't-flag' }, { media: flagMedia, ask: async () => answer() }));
+    assert.equal(turn.patch.product, 'bendera-printing');
+    assert.deepEqual(turn.actions.filter((a) => a.type === 'media' && a.kind === 'katalog').map((a) => a.product), ['bendera-printing']);
+});
+
+test('migration 028 removes the built-in panji flag keyword once, and keeps one the shop taught itself', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const { runMigrations } = await import('../src/migrations.js');
+    const db = new Database(':memory:');
+    runMigrations(db);
+    assert.equal(db.prepare(`SELECT COUNT(*) AS n FROM custom_keywords WHERE phrase = 'panji'`).get().n, 0);
+    assert.ok(db.prepare(`SELECT 1 FROM seed_removed WHERE kind = 'keyword' AND value = 'panji'`).get());
+    assert.ok(db.prepare(`SELECT 1 FROM custom_keywords WHERE phrase = 'bendera' AND product = 'bendera-printing'`).get(), 'the real flag keyword stays');
+
+    db.prepare(`DELETE FROM migrations WHERE id = '028_drop_panji_flag_keyword'`).run();
+    db.prepare(`INSERT INTO custom_keywords (phrase, intent, product, source, created_at) VALUES ('panji', 'product', 'bendera-printing', 'tim', ?)`).run(new Date().toISOString());
+    runMigrations(db);
+    assert.equal(db.prepare(`SELECT source FROM custom_keywords WHERE phrase = 'panji'`).get()?.source, 'tim', 'what the shop taught is preserved');
+    db.close();
+});
+
+test('no word in the shop data is mistaken for a product by the typo match, and real typos still are (client, 2026-11-22)', async () => {
+    const fs = await import('node:fs');
+    const { classifyWithRules } = await import('../src/bot/classify-rules.js');
+    const source = ['../src/seeds.js', '../src/seeds-prema.js'].map((f) => fs.readFileSync(new URL(f, import.meta.url), 'utf8')).join('\n').toLowerCase();
+    const { customKeywords } = await import('../src/bot/keywords.js');
+    const own = new Map();
+    for (const k of customKeywords().filter((k) => k.intent === 'product')) own.set(k.product, [...(own.get(k.product) ?? []), k.phrase]);
+    const words = [...new Set([...(source.match(/[a-z]{4,}/g) ?? []), 'paket', 'panjang', 'janji', 'ganti', 'panji'])];
+    const collisions = [];
+    for (const word of words) {
+        const r = classifyWithRules({ text: `ya ${word} kak`, step: 'awaiting_product', usePatterns: false });
+        if (r.product && !(own.get(r.product) ?? []).some((k) => word === k || word.startsWith(k))) collisions.push(`${word} -> ${r.product}`);
+    }
+    assert.deepEqual(collisions, []);
+
+    for (const [text, product] of [['mau bikin jakat', 'jaket'], ['bikin jaketnya', 'jaket'], ['hodie angkatan', 'hoodie']]) {
+        const r = classifyWithRules({ text, step: 'awaiting_product', usePatterns: false });
+        assert.equal(r.product, product, `"${text}" is still understood as ${product}`);
+    }
+});

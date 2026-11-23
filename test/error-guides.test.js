@@ -158,7 +158,7 @@ test('an error nobody wrote a guide for still gets steps, and is marked as unkno
 
 test('a detail cannot take over an error that names itself; the raw message stays as logged', () => {
     const guide = guideOf('AI gagal membalas: bot diam untuk pesan ini', { err: 'Connection Closed' });
-    assert.match(guide.meaning, /balasan yang lolos pemeriksaan/);
+    assert.match(guide.meaning, /belum berhasil menyusun balasan/);
     const before = latestErrorId();
     recordError({ level: 'error', message: 'AI gagal membalas: bot diam untuk pesan ini', detail: { err: 'Connection Closed' } });
     assert.equal(errorsSince(before)[0].message, 'AI gagal membalas: bot diam untuk pesan ini');

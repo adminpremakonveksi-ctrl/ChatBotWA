@@ -1,4 +1,4 @@
-import './setup.js';
+﻿import './setup.js';
 
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
@@ -9,7 +9,7 @@ import { recordError } from '../src/errors.js';
 import { all, run } from '../src/db.js';
 import { migrationIds } from '../src/migrations.js';
 
-const KEYS_OUT = 'kunci AI kehabisan kuota; bot mencoba lagi sesuai aturan';
+const KEYS_OUT = 'saldo Ollama habis; bot mencoba lagi sesuai aturan';
 
 test('the error log has its own numbered migration', () => {
     assert.ok(migrationIds().includes('026_error_log'));
@@ -22,7 +22,7 @@ test('recorded problems are saved with their plain meaning and what to do, notes
 
     const rows = all('SELECT * FROM error_log ORDER BY id');
     assert.equal(rows.length, 2);
-    assert.match(rows[0].meaning, /habis kuota/);
+    assert.match(rows[0].meaning, /saldo akun Ollama pemilik kunci ini kosong/);
     assert.match(rows[0].todo, /Atur AI/);
     assert.equal(rows[0].guide_level, 'tindak');
     assert.equal(rows[0].known, 1);
@@ -83,7 +83,7 @@ test('the summary route returns the groups', async () => {
     try {
         const body = await (await fetch(`http://127.0.0.1:${server.address().port}/errors/summary?hours=24`)).json();
         assert.equal(body.groups.length, 1);
-        assert.match(body.groups[0].meaning, /habis kuota/);
+        assert.match(body.groups[0].meaning, /saldo akun Ollama pemilik kunci ini kosong/);
     } finally {
         server.close();
     }
@@ -122,7 +122,7 @@ test('quiet log lines (retries) reach the table with their solution but never th
 
     assert.equal(errorsSince(before).length, 0);
     const group = errorSummary(24).groups[0];
-    assert.match(group.meaning, /batas jumlah balasan AI/);
+    assert.match(group.meaning, /batas jumlah balasan Mawar/);
     assert.ok(group.todo);
 });
 

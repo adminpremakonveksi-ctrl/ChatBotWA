@@ -1,5 +1,7 @@
 import { all, get, now, run } from './db.js';
-import { setErrorSink } from './errors.js';
+import { GUIDE, setErrorSink } from './errors.js';
+
+const guideByMeaning = (meaning) => GUIDE.find((g) => g.meaning === meaning);
 
 const MERGE_WITHIN_MINUTES = 10;
 const MAX_GROUPS = 60;
@@ -37,7 +39,8 @@ export function errorSummary(hours = 24) {
     const groups = new Map();
     for (const row of rows) {
         const key = row.known ? row.meaning : row.message;
-        const group = groups.get(key) ?? { code: row.code, meaning: row.meaning, todo: row.todo, level: row.guide_level, known: Boolean(row.known), message: row.message, count: 0, lastAt: row.last_at, firstAt: row.at };
+        const guide = row.known ? guideByMeaning(row.meaning) : null;
+        const group = groups.get(key) ?? { code: row.code, title: guide?.title ?? null, actions: guide?.actions ?? [], meaning: row.meaning, todo: row.todo, level: row.guide_level, known: Boolean(row.known), message: row.message, count: 0, lastAt: row.last_at, firstAt: row.at };
         group.count += row.count;
         group.firstAt = row.at;
         groups.set(key, group);

@@ -32,8 +32,8 @@ const github = (sha, calls = []) => async (url) => {
 test('client PC errors get a plain meaning above the raw text, which stays as logged', () => {
     assert.match(meaningOf('error in validating connection', { err: { message: 'Connection Closed' } }), /putus sebentar/);
     assert.match(meaningOf('pesan tidak dijawab AI', { err: 'The operation was aborted due to timeout' }), /terlalu lama/);
-    assert.match(meaningOf('fetch failed'), /tidak bisa menjangkau internet/);
-    assert.match(meaningOf('Ollama 429: limit'), /membatasi laju/);
+    assert.match(meaningOf('fetch failed'), /tidak tersambung ke internet/);
+    assert.match(meaningOf('Ollama 429: limit'), /membatasi jumlah permintaan/);
     assert.match(meaningOf('stream errored out', { node: { attrs: { code: '515' } } }), /kode 515/);
     assert.match(meaningOf('dropping spoofed self-only protocolMessage from non-self origin'), /sinkronisasi internal/);
     assert.equal(meaningOf('sesuatu yang belum dikenal'), null);

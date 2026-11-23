@@ -419,6 +419,7 @@ async function answerWith(input, shopData, { media, fetchImpl }) {
 
 const isName = (value) => /^[\p{L}' .-]{2,40}$/u.test(value);
 const validProduct = (key) => (key && productKeys().includes(key) ? key : null);
+const confidentProduct = (rules) => (rules.guessed ? null : validProduct(rules.product));
 
 export async function chatTurn(conversation, input, { media, ask = askChat, fetchImpl } = {}) {
     const conv = { step: 'new', name: null, ...conversation };
@@ -459,10 +460,10 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     }
 
     let order = readOrder(conv);
-    const named = validProduct(r.product);
+    const named = confidentProduct(r);
     if (named && named !== order.produk) order = newOrder(named, order);
     if (!order.produk && conv.step !== 'new') {
-        const earlier =[...(input.history ?? [])].reverse().filter((h) => h.who === 'pelanggan').map((h) => validProduct(classifyWithRules({ text: h.text, step: 'awaiting_product', usePatterns: false }).product)).find(Boolean);
+        const earlier =[...(input.history ?? [])].reverse().filter((h) => h.who === 'pelanggan').map((h) => confidentProduct(classifyWithRules({ text: h.text, step: 'awaiting_product', usePatterns: false }))).find(Boolean);
         if (earlier) order = newOrder(earlier, order);
     }
     if (order.produk) {
@@ -492,7 +493,7 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     }
 
     if (!ollamaEnabled()) {
-        logger.warn('mode AI aktif tetapi AI belum diatur (Atur AI): bot diam');
+        logger.warn('Ollama belum ada kuncinya: bot diam');
         return { actions, patch, silent: 'AI belum diatur' };
     }
     if (!allowAiCall(input.who)) {

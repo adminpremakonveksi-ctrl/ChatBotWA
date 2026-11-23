@@ -378,7 +378,7 @@ test('launcher: Mulai checks for a new version first; Update installs it but doe
     const ps = fs.readFileSync(new URL('../scripts/launcher.ps1', import.meta.url), 'utf8');
     const body = (name) => {
         const start = ps.indexOf(`function ${name} {`);
-        return ps.slice(start, ps.indexOf('\n}\n', start));
+        return ps.slice(start, ps.indexOf('\n}', start));
     };
 
     const mulai = body('Invoke-Mulai');

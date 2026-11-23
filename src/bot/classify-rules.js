@@ -40,7 +40,9 @@ const nearly = (token, keyword) => {
 
     const allowed = keyword.length >= 9 ? 2 : 1;
 
-    return editDistance(token, keyword) <= allowed || (token.length > keyword.length && editDistance(token.slice(0, keyword.length), keyword) <= allowed);
+    const extra = token.length - keyword.length;
+
+    return editDistance(token, keyword) <= allowed || (keyword.length >= 7 && extra > 0 && extra <= 3 && editDistance(token.slice(0, keyword.length), keyword) <= allowed);
 };
 
 const tokens = (haystack) => haystack.trim().split(' ').filter(Boolean);

@@ -644,6 +644,23 @@ CREATE TABLE IF NOT EXISTS ai_scenarios (
             db.exec(`CREATE TABLE IF NOT EXISTS ai_usage_daily (date TEXT PRIMARY KEY, calls INTEGER NOT NULL DEFAULT 0, failed INTEGER NOT NULL DEFAULT 0)`);
         },
     },
+    {
+        id: '028_drop_panji_flag_keyword',
+        up(db) {
+            db.prepare(`DELETE FROM custom_keywords WHERE phrase = 'panji' AND intent = 'product' AND product = 'bendera-printing' AND source = 'bawaan'`).run();
+            rememberRemoved(db, 'keyword', 'panji');
+        },
+    },
+    {
+        id: '029_not_typos_that_look_like_products',
+        up(db) {
+            const insert = db.prepare(`INSERT OR IGNORE INTO word_lists (list, word, value, source, created_at) VALUES ('bukan_typo', ?, NULL, 'bawaan', ?)`);
+            for (const word of ['paket', 'janji', 'panjang', 'ganti', 'kancing', 'gabungan', 'layar', 'shirt', 'goodie', 'persyaratan', 'balikpapan']) {
+                if (db.prepare('SELECT 1 FROM seed_removed WHERE kind = ? AND value = ?').get('word:bukan_typo', word)) continue;
+                insert.run(word, stamp());
+            }
+        },
+    },
 ];
 
 export function addAwayMessage(db) {
