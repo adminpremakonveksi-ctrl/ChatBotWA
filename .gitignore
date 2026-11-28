@@ -9,3 +9,7 @@ logs/
 # Files the client uploads from the console stay on their PC.
 media/**
 !media/README.md
+
+# Videos and pictures of the client guide stay on the developer PC; Update must not ship them.
+docs/panduan-klien/*.mp4
+docs/panduan-klien/*.png

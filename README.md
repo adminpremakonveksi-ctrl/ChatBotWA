@@ -50,6 +50,7 @@ diketahui, bot menanyakannya dahulu. Jika file belum tersedia, CS membantu.
 2. Klik **Mulai ChatBot Prema.bat**. Instalasi pertama memasang Node.js dan
    dependensi, lalu membuka dashboard. AI memakai Ollama Cloud; tidak ada AI lokal
    yang dipasang.
+   Panduan bergambar untuk pemakai: klik dua kali **Panduan ChatBot Prema.html** di folder yang sama.
 3. Tautkan nomor WhatsApp Business melalui **Perangkat tertaut → Tautkan perangkat**,
    lalu scan QR dari dashboard.
 4. Isi Pengetahuan dan Produk, atur koneksi di Atur AI, unggah Media,
