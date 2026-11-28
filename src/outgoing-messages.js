@@ -5,6 +5,17 @@ export class OutgoingMessages {
     constructor(sessionKey) {
         this.sessionKey = sessionKey;
         this.context = new AsyncLocalStorage();
+        this.ownRetries = new Map();
+    }
+
+    ownRetryOf(messageId) {
+        return this.ownRetries.get(messageId) ?? null;
+    }
+
+    #rememberOwnRetry(messageId, participant) {
+        this.ownRetries.delete(messageId);
+        this.ownRetries.set(messageId, { participant: String(participant ?? ''), at: Date.now() });
+        while (this.ownRetries.size > 200) this.ownRetries.delete(this.ownRetries.keys().next().value);
     }
 
     prepare(message) {
@@ -33,6 +44,7 @@ export class OutgoingMessages {
                 participant: { jid: participant, count },
                 additionalAttributes: { recipient: key.remoteJid },
             });
+            this.#rememberOwnRetry(key.id, participant);
         });
     }
 

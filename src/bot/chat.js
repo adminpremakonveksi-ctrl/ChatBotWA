@@ -6,6 +6,7 @@ import { dropGreeting } from './ai-text.js';
 import { allowAiCall } from './classify.js';
 import { ollamaEnabled, ollamaJson } from './classify-ollama.js';
 import { classifyWithRules } from './classify-rules.js';
+import { cleanName } from './intents.js';
 import { knowledgeParts } from './knowledge.js';
 import { relevanceQuery } from './relevance.js';
 import { isBotActive, localClock, localDateString, nextChange } from './schedule.js';
@@ -165,6 +166,7 @@ CARA MEMBALAS:
 - Hanya "oke" atau terima kasih: balas singkat tanpa pertanyaan baru. Menyapa lagi di tengah obrolan: balas sapaannya, lalu tanya apakah mau melanjutkan yang tadi (sebut produknya).${greetedNote}
 - Pelanggan mengirim gambar/file: ucapkan terima kasih, akan dilihat CS; jangan menebak isinya.
 - Sebelum meminta ukuran, size chart resmi harus dikirim: isi "kirim" (kode mengirim gambar dan petunjuknya). Jangan meminta ukuran kalau size chart belum tersedia.
+- Sapa pelanggan hanya "Kak" atau "Kak {Nama pelanggan}". Asal, sekolah, atau instansi bukan nama, jangan dijadikan sapaan.
 - Ditanya kapan CS membalas: pakai WAKTU SEKARANG. Ditanya bot atau manusia: jujur asisten otomatis Prema.
 - Ikuti bahasa pelanggan, maksimal 4 kalimat dan 2 emoji. Di luar urusan pesanan: tanggapi singkat lalu arahkan kembali; hindari politik, agama, SARA.
 
@@ -198,11 +200,12 @@ Kode produk: ${productKeys().join(', ') || '(belum ada)'}.`;
 
 const historyText = (history) => history.map((h) => `${h.who === 'pelanggan' ? 'pelanggan' : h.who === 'cs' ? `CS ${config.bot.csName}` : config.bot.botName}: ${h.text}`).join('\n');
 
-function userTurn({ text, history = [], attachments = [], quoted = null, name = null }) {
+function userTurn({ text, history = [], attachments = [], quoted = null, name = null, origin = null }) {
     const sent = attachments.map((a) => `[pelanggan mengirim ${a.note || a.kind || 'file'}]`).join(' ');
 
     return [
         name ? `Nama pelanggan: ${name}` : null,
+        origin ? `Asal pelanggan (bukan nama): ${origin}` : null,
         history.length ? `<riwayat>\n${historyText(history)}\n</riwayat>` : null,
         quoted ? `<kutipan>\n${String(quoted).slice(0, 300)}\n</kutipan>` : null,
         `<pesan>\n${String(text ?? '').slice(0, 1500)}${sent ? `\n${sent}` : ''}\n</pesan>`,
@@ -378,7 +381,7 @@ async function answerWith(input, shopData, { media, fetchImpl }) {
             ];
             continue;
         }
-        const reply = (input.greeted ? dropGreeting(replyOf(answer), input.name) : String(replyOf(answer) ?? '')).trim();
+        const reply = (input.greeted ? dropGreeting(replyOf(answer), input.name, input.origin) : String(replyOf(answer) ?? '')).trim();
         const previous = [...(input.history ?? [])].reverse().find((h) => h.who === 'bot')?.text ?? '';
         const problem = checkReply(reply, allowed, { money: knowledge, previous, promotions: promotionKnowledge({ focus: input.focus ?? [], at: input.now ?? new Date() }) });
 
@@ -417,7 +420,34 @@ async function answerWith(input, shopData, { media, fetchImpl }) {
 }
 
 
-const isName = (value) => /^[\p{L}' .-]{2,40}$/u.test(value);
+const nameWords = (value) => String(value ?? '').toLowerCase().split(/[\s.]+/).filter(Boolean);
+
+export function trustedName(candidate, { texts = [], origin = null } = {}) {
+    const cleaned = cleanName(candidate);
+    if (!cleaned) return null;
+
+    const said = new Set(texts.flatMap(nameWords));
+    const words = nameWords(cleaned);
+    if (!words.every((word) => said.has(word))) return null;
+
+    const placeWords = new Set(nameWords(origin));
+    if (placeWords.size && words.every((word) => placeWords.has(word))) return null;
+
+    return cleaned;
+}
+
+export function withoutOriginAsName(reply, origin) {
+    const text = String(reply ?? '');
+    const place = String(origin ?? '').trim();
+    if (!place) return text;
+
+    const escaped = place.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+    const cleaned = text
+        .replace(new RegExp('^\\s*(?:dari\\s+)?' + escaped + '\\s*[!,.:]+\\s*', 'iu'), '')
+        .replace(new RegExp('\\b(Kak|Kakak|Mas|Mbak|Pak|Bu)\\s+(?:dari\\s+)?' + escaped + '(?=[\\s!,.?]|$)', 'giu'), '$1');
+
+    return cleaned === text ? text : cleaned.replace(/^\s*(\p{Ll})/u, (match, letter) => letter.toUpperCase());
+}
 const validProduct = (key) => (key && productKeys().includes(key) ? key : null);
 const confidentProduct = (rules) => (rules.guessed ? null : validProduct(rules.product));
 
@@ -504,7 +534,7 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     let answer;
     try {
         answer = await ask(
-            { text: input.text, history: input.history ?? [], attachments: input.attachments ?? [], quoted: input.quoted, name, who: input.who, order, focus: order.produk ? [order.produk] : [], greeted: first || Boolean(input.autoGreeted), now: input.now },
+            { text: input.text, history: input.history ?? [], attachments: input.attachments ?? [], quoted: input.quoted, name, origin: conv.origin ?? r.origin ?? null, who: input.who, order, focus: order.produk ? [order.produk] : [], greeted: first || Boolean(input.autoGreeted), now: input.now },
             { media, fetchImpl },
         );
     } catch (error) {
@@ -541,6 +571,7 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
         patch.order_info = JSON.stringify(order);
     }
 
+    answer.reply = withoutOriginAsName(answer.reply, conv.origin ?? r.origin);
     if (answer.reply) actions.push({ type: 'text', text: answer.reply, ai: true });
 
     for (const item of answer.send ?? []) {
@@ -558,7 +589,11 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     }
     patch.order_info = JSON.stringify(order);
 
-    if (!conv.name && !patch.name && isName(answer.name)) patch.name = answer.name;
+    if (!conv.name && !patch.name) {
+        const customerTexts = [input.text, ...(input.history ?? []).filter((h) => h.who === 'pelanggan').map((h) => h.text)];
+        const named = trustedName(answer.name, { texts: customerTexts, origin: conv.origin ?? r.origin });
+        if (named) patch.name = named;
+    }
 
     const summary = orderSummary(order);
     const notes = [summary, answer.note && answer.note !== summary ? answer.note : null].filter(Boolean);

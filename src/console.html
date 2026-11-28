@@ -578,9 +578,13 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
 .abar-d { font-size:11.5px; color:var(--ink-3) }
 @media (pointer:coarse) { .aihead .btn { min-height:44px; padding-inline:18px } }
 @media (max-width:560px) { .astat-num { font-size:32px } .aihead { flex-wrap:wrap } }
+.sysoverlay { position:fixed; inset:0; z-index:60; display:grid; place-items:center; padding:24px; background:color-mix(in srgb, var(--bg) 90%, transparent) }
+.sysoverlay.hidden { display:none !important }
+.sysoverlay .card { max-width:440px; text-align:center }
 </style>
 </head>
 <body>
+<div class="sysoverlay hidden" id="sysOverlay" role="alertdialog" aria-live="assertive"><div class="card"><h3 id="sysOverlayTitle"></h3><p class="hint" id="sysOverlayText"></p></div></div>
 <div class="app">
   <aside>
     <div class="brand"><div class="logo">M</div><div><b>ChatBot Prema</b><small id="brandSub">Mawar · penjaga malam</small></div></div>
@@ -624,6 +628,8 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           <p class="hint" id="startText">Mengecek internet, jam PC, WhatsApp, AI dan versi bot…</p>
           <div id="startList"></div>
         </div>
+        <div class="who-banner wait hidden" id="crashNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
+        <div class="who-banner wait hidden" id="relinkNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
         <div class="card" id="issueCard">
           <div class="row"><h3 style="flex:1">Masalah 24 jam terakhir</h3><span class="small muted" id="issueWhen"></span></div>
           <p class="hint" id="issueHint">Semua error dan peringatan, jam berapa, apa artinya, dan solusinya. Yang perlu tindakan paling atas; catatan di bawah tidak perlu diapa-apakan. Tersimpan walau bot dimatikan.</p>
@@ -932,6 +938,16 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           <textarea class="f" name="autoMessages" rows="12" style="width:100%;font-family:inherit"></textarea>
         </form>
 
+        <div class="card stack" id="systemCard">
+          <div class="row"><h3 style="flex:1">Mematikan dan menyalakan ulang</h3></div>
+          <p class="hint">Bot menyala sendiri setiap komputer dinyalakan. Kalau bot berhenti membalas, nyalakan ulang di sini. Untuk mematikan komputer, pakai tombol di bawah dan jangan mencabut listrik: data WhatsApp bisa rusak kalau listrik mati saat bot sedang menyimpan.</p>
+          <div class="row" style="gap:10px;flex-wrap:wrap">
+            <button type="button" class="btn" id="restartBot">Nyalakan ulang bot</button>
+            <button type="button" class="btn danger" id="shutdownPc">Matikan komputer dengan aman</button>
+          </div>
+          <p class="small muted">Nyalakan ulang: bot berhenti sekitar setengah menit lalu menyala sendiri; chat dan pengaturan tidak hilang. Matikan komputer: bot ditutup rapi, lalu Windows mati dalam 20 detik. Untuk menyalakan lagi, tekan tombol power dan tunggu bot menyala sendiri.</p>
+        </div>
+
         <form class="card" id="backupForm">
           <div class="row"><h3 style="flex:1">Backup harian</h3><button type="button" class="btn" id="backupNow">Backup sekarang</button><button class="btn primary">Simpan</button></div>
           <p class="hint">Setiap jam 03.00, salinan database (tautan nomor WhatsApp & riwayat chat) disimpan 14 hari. Pilih folder yang ikut tersinkron ke internet supaya aman kalau PC rusak.</p>
@@ -1079,6 +1095,7 @@ window.addEventListener('error', (ev) => showError({ source: 'konsol (browser)',
 window.addEventListener('unhandledrejection', (ev) => { if (!ev.reason?.shown) showError({ source: 'konsol (browser)', message: ev.reason?.message || String(ev.reason), detail: { stack: ev.reason?.stack } }); });
 
 const BOT_RESTART_GRACE_MS = 20000;
+let sysBusy = false;
 let botDownSince = null;
 const api = async (url, options = {}) => {
   let r;
@@ -1087,7 +1104,7 @@ const api = async (url, options = {}) => {
   } catch (error) {
     const err = new Error(`Tidak bisa menghubungi bot: ${error.message}`);
     botDownSince ??= Date.now();
-    if (Date.now() - botDownSince < BOT_RESTART_GRACE_MS) {
+    if (sysBusy || Date.now() - botDownSince < BOT_RESTART_GRACE_MS) {
       const wa = document.getElementById('waPill');
       if (wa) { wa.className = 'pill warn pulse'; wa.innerHTML = '<span class="dot"></span>Bot sedang menyala ulang…'; }
       err.shown = true; throw err;
@@ -1244,7 +1261,7 @@ async function loadStatus() {
   if (info.botActive) { bp.className = 'pill good pulse'; bp.innerHTML = `<span class="dot"></span>Bot aktif${info.nextChange ? ' · diam dalam ' + countdown(info.nextChange) : ''}`; }
   else { bp.className = 'pill quiet'; bp.innerHTML = `<span class="dot"></span>Bot diam${info.nextChange ? ' · aktif dalam ' + countdown(info.nextChange) : ''}`; }
   $('#brandSub').textContent = `${info.botName} · CS ${info.csName}`;
-  const missing = info.mediaMissing; const nm = $('#navMedia'); nm.textContent = missing; nm.classList.toggle('hidden', !missing);
+  renderRelink(info.relink); renderCrash(info.abrupt); const missing = info.mediaMissing; const nm = $('#navMedia'); nm.textContent = missing; nm.classList.toggle('hidden', !missing);
 }
 
 function drawTimeline() {
@@ -1378,8 +1395,51 @@ async function loadRingkasan() {
   $('#readyBar').style.width = (done / checks.length * 100) + '%';
   $('#readyList').innerHTML = checks.map(([ok, t, d]) => `<div class="check"><span class="mark ${ok ? 'ok' : 'no'}">${ok ? '✓' : '!'}</span><div><div>${t}</div><div class="small muted">${d}</div></div></div>`).join('');
 }
+const relinkWhen = (iso) => iso ? utc(iso).toLocaleString('id-ID', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' }) : '';
+function renderCrash(a) {
+  const box = $('#crashNote');
+  const show = Boolean(a) && a.count >= 1;
+  box.classList.toggle('hidden', !show);
+  if (!show) return;
+  const down = a.lastDownMinutes == null ? '' : ', tidak hidup sekitar ' + esc(String(a.lastDownMinutes)) + ' menit';
+  box.innerHTML = '<b>Bot berhenti tanpa ditutup rapi ' + esc(String(a.count)) + ' kali dalam ' + esc(String(a.days)) + ' hari (terakhir ' + esc(relinkWhen(a.lastAt)) + down + ')</b><span>Penyebab yang mungkin: listrik atau tombol power dicabut, komputer dimatikan paksa, atau bot macet. Matikan komputer lewat tombol "Matikan komputer dengan aman" di Pengaturan supaya data WhatsApp tersimpan rapi.</span>';
+}
+function sysOverlay(title, text) {
+  sysBusy = true;
+  $('#sysOverlayTitle').textContent = title;
+  $('#sysOverlayText').textContent = text;
+  $('#sysOverlay').classList.remove('hidden');
+}
+async function backWhenAlive() {
+  await new Promise((resolve) => setTimeout(resolve, 8000));
+  for (let i = 0; i < 40; i++) {
+    try { const r = await fetch('/health', { cache:'no-store' }); if (r.ok) { location.reload(); return; } } catch (error) {}
+    await new Promise((resolve) => setTimeout(resolve, 3000));
+  }
+  sysOverlay('Bot belum menyala kembali', 'Tunggu satu menit lagi lalu muat ulang halaman ini. Kalau tetap tidak terbuka, restart komputer lewat menu Start; bot menyala sendiri.');
+}
+$('#restartBot').onclick = async () => {
+  if (!confirm('Nyalakan ulang bot sekarang?\n\nBot berhenti sekitar setengah menit lalu menyala sendiri. Chat dan pengaturan tidak hilang.')) return;
+  try { await api('/system/restart', { method:'POST', body: JSON.stringify({ confirm: true }) }); } catch (err) { return; }
+  sysOverlay('Bot sedang dinyalakan ulang', 'Halaman ini terbuka lagi sendiri dalam sekitar setengah menit. Jangan matikan komputer.');
+  backWhenAlive();
+};
+$('#shutdownPc').onclick = async () => {
+  if (!confirm('Matikan komputer dengan aman?\n\nBot ditutup rapi dulu, lalu Windows mati dalam 20 detik. Untuk menyalakan lagi, tekan tombol power: bot menyala sendiri.')) return;
+  try { await api('/system/shutdown-pc', { method:'POST', body: JSON.stringify({ confirm: true }) }); } catch (err) { return; }
+  sysOverlay('Komputer akan mati dalam 20 detik', 'Bot sudah ditutup rapi. Jangan cabut listrik sebelum komputer benar-benar mati.');
+};
+function renderRelink(r) {
+  const box = $('#relinkNote');
+  const show = Boolean(r) && (r.paired >= 2 || r.released >= 1);
+  box.classList.toggle('hidden', !show);
+  if (!show) return;
+  box.innerHTML = '<b>Nomor sudah ditautkan ulang ' + esc(String(r.paired)) + ' kali dalam ' + esc(String(r.days)) + ' hari' + (r.lastPairedAt ? ' (terakhir ' + esc(relinkWhen(r.lastPairedAt)) + ')' : '') + '</b><span>Setiap kali ditautkan ulang, bot menjadi perangkat baru dan bisa memicu galat WhatsApp sendiri. Kalau muncul galat, tekan "Salin teks" dan kirim ke developer dulu; jangan menautkan ulang.</span>';
+}
 async function rescan(k) {
-  if (!confirm('Lepas nomor ini dan tampilkan QR baru? Bot berhenti membalas sampai QR di-scan lagi.')) return;
+  const times = info?.relink?.paired ?? 0;
+  const warning = 'Menautkan ulang adalah PILIHAN TERAKHIR.\n\nBot menjadi perangkat baru, catatan pemulihan dihapus, dan ini bisa memicu galat yang sama lagi' + (times >= 2 ? ' (sudah ' + times + ' kali ditautkan ulang dalam 7 hari)' : '') + '.\n\nSudah menyalin teks galatnya dan mengirimnya ke developer?\n\nLanjut lepas nomor ini dan tampilkan QR baru? Bot berhenti membalas sampai QR di-scan lagi.';
+  if (!confirm(warning)) return;
   await api(`/sessions/${k}/rescan`, { method:'POST' }); toast('QR baru sedang disiapkan'); refresh();
 }
 async function reconnectSession(k) {

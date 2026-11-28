@@ -20,7 +20,8 @@ function plain(value, depth = 0) {
 
 export const LEVELS = ['info', 'cek', 'tindak'];
 
-const MULAI = 'tutup jendela bot, lalu klik "Mulai ChatBot Prema"';
+const MULAI = 'tekan "Nyalakan ulang bot" di Pengaturan (kalau dashboard tidak terbuka, restart komputer lewat menu Start; bot menyala sendiri)';
+const PERBARUI = 'klik "Mulai ChatBot Prema"';
 const TIDAK = 'Tidak perlu melakukan apa-apa.';
 const KIRIM = 'Kalau terus berulang, tekan "Salin teks" dan kirim ke developer.';
 const DISK = 'Windows menolak menulis ke disk. 1) Cek ruang disk PC (kosongkan file besar dan Recycle Bin). 2) Pastikan folder bot tidak dibuka program lain. 3) Lalu ' + MULAI + '.';
@@ -30,6 +31,16 @@ const URL_SALDO = 'https://ollama.com/settings/billing';
 const AKSI_ATUR_AI = { label: 'Buka Atur AI', page: 'ai' };
 
 export const GUIDE = [
+    { match: /komputer gagal dimatikan/i, level: 'cek',
+        title: 'Komputer gagal dimatikan dari dashboard',
+        meaning: 'Windows menolak perintah mematikan komputer, jadi bot dinyalakan ulang dan komputer tetap hidup.',
+        todo: '1) Matikan komputer lewat menu Start, pilih Shut down. 2) Jangan mencabut listrik sebelum komputer benar-benar mati. 3) Kalau terjadi berulang, tekan "Salin teks" dan kirim ke developer.',
+        actions: [] },
+    { match: /WhatsApp menolak satu salinan pesan untuk perangkat toko yang lain/i, level: 'cek',
+        title: 'WhatsApp menolak satu salinan pesan untuk perangkat toko',
+        meaning: 'Satu salinan pesan untuk HP atau perangkat toko yang lain ditolak WhatsApp. Pesan ke pelanggan tidak ikut ditolak.',
+        todo: '1) Biasanya tidak perlu apa-apa. 2) Kalau balasan Mawar di HP utama tertulis "menunggu pesan" terus, catat jam dan chatnya. 3) Tekan "Salin teks" dan kirim ke developer kalau terjadi berulang.',
+        actions: [] },
     { match: /WhatsApp menolak satu balasan bot ke pelanggan/i, level: 'cek',
         title: 'WhatsApp menolak satu balasan ke pelanggan',
         meaning: 'WhatsApp tidak menerima satu pesan yang dikirim Mawar, jadi pelanggan itu mungkin tidak menerimanya.',
@@ -43,7 +54,7 @@ export const GUIDE = [
     { match: /belum versi terbaru/i, level: 'tindak', push: false,
         title: 'Ada versi baru ChatBot Prema',
         meaning: 'Ada versi bot yang lebih baru di GitHub.',
-        todo: `1) ${MULAI[0].toUpperCase()}${MULAI.slice(1)}. 2) Pembaruan terpasang otomatis; data dan chat tidak hilang.`,
+        todo: `1) ${PERBARUI[0].toUpperCase()}${PERBARUI.slice(1)}. 2) Pembaruan terpasang otomatis; data dan chat tidak hilang.`,
         actions: [] },
     { match: /perangkat bot ini sendiri/i, level: 'tindak',
         meaning: 'Pesan atas nama perangkat bot belum bisa dibuka. Pesan kiriman ulang atau konflik sesi perlu diperiksa; ini belum membuktikan ada bot ganda.',

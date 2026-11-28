@@ -368,6 +368,12 @@ function Invoke-Install {
     Write-Host "  Log        : $logFile" -ForegroundColor Cyan
 }
 
+function Set-PlannedStopFlag {
+    $dataDir = Join-Path $root 'data'
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $dataDir 'berhenti-baik.flag') -Value (Get-Date -Format 'o')
+}
+
 function Invoke-Stop {
     param([switch]$Quiet)
 
@@ -378,12 +384,14 @@ function Invoke-Stop {
             Start-Process powershell -Verb RunAs -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-Action', 'stop')
             return
         }
+        Set-PlannedStopFlag
         Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
     }
 
     Get-CimInstance Win32_Process -Filter "Name = 'powershell.exe'" |
         Where-Object { $_.CommandLine -like "*$PSCommandPath*-Action service*" } |
         ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if (@(Get-BotProcesses).Count) { Set-PlannedStopFlag }
     Get-BotProcesses | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     Start-Sleep -Seconds 2
 

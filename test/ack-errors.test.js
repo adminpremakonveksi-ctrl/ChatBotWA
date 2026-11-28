@@ -19,7 +19,7 @@ test('a message WhatsApp refuses with an ack error is recorded with its chat and
     const socket = {
         ev, ws: new EventEmitter(), user: { id: '628999999999:80@s.whatsapp.net' },
         signalRepository: { decryptMessage: async () => Buffer.from('simulation') },
-        sendPresenceUpdate: async () => {}, end() {},
+        sendPresenceUpdate: async () => {}, end() {}, relayMessage: async () => {},
         sendMessage: async (jid, content, options) => {
             sentIds.push(options.messageId);
             const message = { key: { id: options.messageId, fromMe: true, remoteJid: jid }, message: { conversation: content.text }, messageTimestamp: Math.floor(Date.now() / 1000) };
@@ -48,12 +48,25 @@ test('a message WhatsApp refuses with an ack error is recorded with its chat and
         ev.emit('messages.update', [{ key: { id: 'sent-from-phone', remoteJid: jid, fromMe: true }, update: { status: 0, messageStubParameters: ['400'] } }]);
         ev.emit('messages.update', [{ key: { id: sentIds[0], remoteJid: jid, fromMe: true }, update: { status: 2 } }]);
         ev.emit('messages.update', [{ key: { id: 'customer-side', remoteJid: jid, fromMe: false }, update: { status: 0, messageStubParameters: ['400'] } }]);
+        await session.outgoing.retryOwnDevice(socket, { id: 'retry-copy', remoteJid: jid, fromMe: true }, '628999999999:78@s.whatsapp.net', 1, { conversation: 'x' }, () => true);
+        ev.emit('messages.update', [{ key: { id: 'retry-copy', remoteJid: '628999999999:78@s.whatsapp.net', fromMe: true }, update: { status: 0, messageStubParameters: ['400'] } }]);
 
-        assert.equal(warned.length, 2, JSON.stringify(warned));
+        ev.emit('messages.update', [{ key: { id: 'never-retried', remoteJid: '628999999999:78@s.whatsapp.net', fromMe: true }, update: { status: 0, messageStubParameters: ['400'] } }]);
+        assert.equal(warned.length, 4, JSON.stringify(warned));
         assert.deepEqual(warned[0].detail, { code: '400', messageId: sentIds[0], chat: jid, botMessage: true });
         assert.match(warned[0].message, /menolak satu balasan bot ke pelanggan/);
         assert.equal(warned[1].detail.botMessage, false);
         assert.match(warned[1].message, /dari perangkat toko/);
+
+        assert.match(warned[2].message, /salinan pesan untuk perangkat toko yang lain/);
+        assert.equal(warned[2].detail.device, 78);
+        assert.equal(warned[2].detail.retriedToThisDevice, true, 'the rejected copy was our own-device retry to that same device');
+        assert.equal(typeof warned[2].detail.secondsAfterRetry, 'number');
+        assert.equal(warned[3].detail.retriedToThisDevice, false);
+        assert.equal(warned[3].detail.secondsAfterRetry, null);
+        assert.equal(warned[2].detail.quiet, true);
+        assert.equal(guideOf(warned[2].message).level, 'cek');
+        assert.match(guideOf(warned[2].message).title, /salinan pesan untuk perangkat toko/);
 
         const guide = guideOf(warned[0].message);
         assert.equal(guide.level, 'cek');

@@ -51,7 +51,7 @@ export async function checkUpdate({ dir = root, fetchImpl = fetch } = {}) {
             warnedFor = sha;
             logger.warn(
                 { installed: state.installed, latest: state.latest },
-                'Bot ini belum versi terbaru: ada versi baru di GitHub. Tutup jendela bot, lalu klik "Mulai ChatBot Prema" (pembaruan dipasang otomatis).',
+                'Bot ini belum versi terbaru: ada versi baru di GitHub. Klik "Mulai ChatBot Prema" (pembaruan dipasang otomatis).',
             );
         }
     } catch (error) {

@@ -29,6 +29,9 @@ import { startAlerts } from './alerts.js';
 import { errorSummary } from './error-summary.js';
 import { guideOf } from './errors.js';
 import { listHealed } from './heal-log.js';
+import { noteRelink, relinkSummary } from './relink-log.js';
+import { abruptSummary, markBoot, markCleanStop } from './run-state.js';
+import { execFile } from 'node:child_process';
 import { backup, buildRecap, listBackups, restoreContent, sendTestRecap, startMaintenance } from './maintenance.js';
 import { startUpdateCheck, updateStatus } from './update-check.js';
 import { startupChecks } from './startup-check.js';
@@ -176,6 +179,8 @@ app.get('/info', wrap(async (req, res) => {
         backupOutside: !path.resolve(config.maintenance.backupDir).toLowerCase().startsWith(path.resolve(root).toLowerCase()),
         lastBackup: getSetting('backup:last') ?? getSetting('job:backup'),
         mediaMissing: media.checklist().filter((item) => !item.ok).length,
+        relink: relinkSummary(),
+        abrupt: abruptSummary(),
         runtime: {
             node: process.version,
             os: `${os.type()} ${os.release()} (${os.arch()})`,
@@ -256,10 +261,40 @@ app.post('/sessions/:key/logout', wrap(async (req, res) => {
 app.post('/sessions/:key/rescan', wrap(async (req, res) => {
     const session = manager.get(req.params.key);
 
+    noteRelink('scan ulang dari dashboard', { sesi: req.params.key });
     await session.logout();
     await session.start();
 
     res.json(session.status());
+}));
+
+const needConfirm = (req) => {
+    if (req.body?.confirm !== true) throw Object.assign(new Error('Tindakan ini perlu konfirmasi'), { statusCode: 422 });
+};
+
+app.post('/system/restart', wrap(async (req, res) => {
+    needConfirm(req);
+    logger.info('bot dinyalakan ulang dari dashboard');
+    res.json({ ok: true });
+    setTimeout(async () => {
+        await systemActions.close().catch(() => {});
+        systemActions.exit(0);
+    }, 300).unref?.();
+}));
+
+app.post('/system/shutdown-pc', wrap(async (req, res) => {
+    needConfirm(req);
+    if (systemActions.platform !== 'win32') throw Object.assign(new Error('Mematikan komputer dari sini hanya untuk Windows'), { statusCode: 422 });
+    logger.info('komputer dimatikan dari dashboard');
+    res.json({ ok: true, seconds: SHUTDOWN_SECONDS });
+    setTimeout(async () => {
+        await systemActions.close().catch(() => {});
+        systemActions.shutdownPc((error) => {
+            if (!error) return;
+            logger.error({ err: error.message }, 'komputer gagal dimatikan, bot dinyalakan ulang');
+            systemActions.exit(0);
+        });
+    }, 300).unref?.();
 }));
 
 app.delete('/sessions/:key', wrap(async (req, res) => {
@@ -623,10 +658,33 @@ app.use((error, req, res, next) => {
 
 const bot = new Bot();
 
+const SHUTDOWN_SECONDS = 20;
+let closing = null;
+
+async function closeBot() {
+    closing ??= (async () => {
+        markCleanStop();
+        logger.info('menutup bot');
+        await manager.shutdown();
+        await bot.drain().catch(() => {});
+        db.close();
+    })();
+
+    return closing;
+}
+
+export const systemActions = {
+    platform: process.platform,
+    close: closeBot,
+    exit: (code) => process.exit(code),
+    shutdownPc: (done) => execFile('shutdown.exe', ['/s', '/t', String(SHUTDOWN_SECONDS), '/c', 'ChatBot Prema mematikan komputer dengan aman'], { windowsHide: true }, done),
+};
+
 async function main() {
     describeDatabase();
     loadSettings();
     loadAiSettings();
+    markBoot({ flagFile: path.join(path.dirname(config.dbPath), 'berhenti-baik.flag') });
     const released = releaseAutoHandovers();
     if (released.length) logger.info({ chat: released.length }, 'chat dikembalikan ke bot: yang dikira CS ternyata pesan otomatis');
 
@@ -674,14 +732,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     process.on('unhandledRejection', crash('error tak tertangani (promise), bot dinyalakan ulang'));
     process.on('uncaughtException', crash('error tak tertangani, bot dinyalakan ulang'));
     let shuttingDown = false;
-    for (const signal of ['SIGINT', 'SIGTERM']) {
+    for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {
         process.on(signal, async () => {
             if (shuttingDown) return;
             shuttingDown = true;
-            logger.info('menutup bot');
-            await manager.shutdown();
-            await bot.drain().catch(() => {});
-            db.close();
+            await closeBot();
             process.exit(0);
         });
     }

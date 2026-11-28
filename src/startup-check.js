@@ -97,7 +97,7 @@ async function ai(fetchImpl) {
 function version() {
     const up = updateStatus();
     if (up.available) {
-        return check('versi', 'Bot versi terbaru', false, `terpasang ${up.installed}, terbaru ${up.latest}`, 'Tutup jendela bot, lalu klik "Mulai ChatBot Prema": pembaruan dipasang otomatis, data dan chat tidak hilang.');
+        return check('versi', 'Bot versi terbaru', false, `terpasang ${up.installed}, terbaru ${up.latest}`, 'Klik "Mulai ChatBot Prema": pembaruan dipasang otomatis, data dan chat tidak hilang.');
     }
 
     return check('versi', 'Bot versi terbaru', true, up.latest ? `versi ${up.installed}` : up.error ? `belum bisa dicek (${up.error})` : 'dicek otomatis tiap beberapa jam');

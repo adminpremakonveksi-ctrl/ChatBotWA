@@ -661,6 +661,16 @@ CREATE TABLE IF NOT EXISTS ai_scenarios (
             }
         },
     },
+    {
+        id: '030_role_and_product_words_are_not_names',
+        up(db) {
+            const insert = db.prepare(`INSERT OR IGNORE INTO word_lists (list, word, value, source, created_at) VALUES ('bukan_nama', ?, NULL, 'bawaan', ?)`);
+            for (const word of ['ketua', 'wakil', 'sekretaris', 'bendahara', 'anggota', 'panitia', 'pengurus', 'osis', 'mpk', 'pramuka', 'guru', 'dosen', 'siswa', 'siswi', 'murid', 'pelajar', 'mahasiswa', 'mahasiswi', 'alumni', 'wali', 'ortu', 'orang', 'pemilik', 'pengusaha', 'penjual', 'pembeli', 'pelanggan', 'customer', 'konsumen', 'klien', 'member', 'agen', 'distributor', 'reseller', 'dropshipper', 'supplier', 'vendor', 'owner', 'marketing', 'sales', 'staf', 'staff', 'karyawan', 'pegawai', 'petugas', 'perwakilan', 'utusan', 'koordinator', 'komunitas', 'organisasi', 'instansi', 'perusahaan', 'kantor', 'sekolah', 'kampus', 'kelas', 'jurusan', 'angkatan', 'tim', 'team', 'kaos', 'jersey', 'jaket', 'hoodie', 'kemeja', 'pdl', 'pdh', 'rompi', 'topi', 'seragam', 'bendera', 'banner', 'spanduk', 'polo', 'almamater', 'lanyard', 'gantungan', 'tote', 'tas', 'baju', 'celana', 'batik', 'sablon', 'bordir', 'printing', 'produk', 'barang', 'lama', 'baru', 'kemarin', 'sangat', 'sekali', 'banget', 'agak', 'cukup', 'kurang', 'lebih', 'paling', 'sering', 'jarang', 'pernah', 'akan', 'konsultasi', 'tertarik', 'bingung', 'paham', 'menanyakan', 'bertanya', 'konfirmasi', 'berminat', 'minat', 'membutuhkan', 'memesan', 'mencari', 'melihat']) {
+                if (db.prepare('SELECT 1 FROM seed_removed WHERE kind = ? AND value = ?').get('word:bukan_nama', word)) continue;
+                insert.run(word, stamp());
+            }
+        },
+    },
 ];
 
 export function addAwayMessage(db) {

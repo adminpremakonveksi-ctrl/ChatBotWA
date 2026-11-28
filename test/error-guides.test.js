@@ -146,7 +146,7 @@ test('every guide says whether to act, what it means and what to do, in steps a 
 test('an error nobody wrote a guide for still gets steps, and is marked as unknown', () => {
     const guide = guideOf('sesuatu yang belum pernah terjadi', { err: 'xyz' });
     assert.equal(guide.known, false);
-    assert.match(guide.todo, /Salin teks[\s\S]*Mulai ChatBot Prema/);
+    assert.match(guide.todo, /Salin teks[\s\S]*Nyalakan ulang bot/);
     assert.equal(meaningOf('sesuatu yang belum pernah terjadi'), null);
 
     const before = latestErrorId();

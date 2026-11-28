@@ -37,10 +37,24 @@ export function pickText(answer, key) {
     return strings.length === 1 ? strings[0] : null;
 }
 
-export const dropGreeting = (text, name = '') => {
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+const ANY_PLACE = /^\s+(?:dari|asal)\s+(?:[\p{L}\p{N}'.-]+\s+){0,4}[\p{L}\p{N}'-]+[!.](?=\s|$)\s*/iu;
+
+const withoutAttachedPlace = (rest, origin) => {
+    const place = String(origin ?? '').trim();
+    const known = place ? new RegExp('^\\s+(?:dari|asal)\\s+' + escapeRegExp(place).replace(/\s+/g, '\\s+') + '(?=[\\s!.,?]|$)[\\s!.,]*', 'i') : null;
+    const cut = (pattern) => (pattern ? rest.replace(pattern, '') : rest);
+    const exact = cut(known);
+    const trimmed = exact !== rest ? exact : cut(ANY_PLACE);
+
+    return trimmed.trim() ? trimmed : rest;
+};
+
+export const dropGreeting = (text, name = '', origin = '') => {
     let rest = String(text ?? '').replace(/^\s*(halo|hallo|hai|hi|selamat (pagi|siang|sore|malam))\b[\s,!.]*((juga|lagi)\b[\s,!.]*)?((kak|kakak)\b[\s,!.]*)?/i, '');
     if (rest !== String(text ?? '') && name && rest.toLowerCase().startsWith(String(name).toLowerCase())) {
-        rest = rest.slice(String(name).length).replace(/^[\s,!.]+/, '');
+        rest = withoutAttachedPlace(rest.slice(String(name).length), origin).replace(/^[\s,!.]+/, '');
     }
 
     return rest ? rest.charAt(0).toUpperCase() + rest.slice(1) : rest;

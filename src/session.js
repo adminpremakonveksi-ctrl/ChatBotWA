@@ -18,6 +18,7 @@ import makeWASocket, {
 import { useSqliteAuthState } from './auth-state.js';
 import { recordSyncError, syncCatalog, testCatalog } from './bot/catalog.js';
 import { healed } from './heal-log.js';
+import { noteRelink } from './relink-log.js';
 import { logMessage, markHandover, markSeen, wasSeen } from './bot/store.js';
 import { isBotActive } from './bot/schedule.js';
 import { fixDeviceCacheNotifications, fixMexNotifications, makePlaceholderCache, sessionHandledLog } from './baileys-fixes.js';
@@ -26,10 +27,10 @@ import { MIME } from './bot/media.js';
 import { config } from './config.js';
 import { db, getSetting, now, run, setSetting } from './db.js';
 import { logger } from './logger.js';
-import { MessageHealing } from './message-healing.js';
+import { MessageHealing, deviceOfJid } from './message-healing.js';
 import { incomingRows } from './inbox.js';
 import { withDeadline } from './deadline.js';
-import { enqueueDelivery, pendingDeliveries, rememberRetryMessage, retryMessage } from './delivery.js';
+import { clearSessionState, enqueueDelivery, pendingDeliveries, rememberRetryMessage, retryMessage } from './delivery.js';
 import { OutgoingMessages } from './outgoing-messages.js';
 import { fixOwnDeviceRetries } from './own-device-retry.js';
 
@@ -244,7 +245,16 @@ export class Session {
             const code = update?.status === 0 ? update.messageStubParameters?.[0] : null;
             if (!key?.fromMe || !key.id || code == null) continue;
             const botMessage = this.bot.isBotMessage(key.id);
-            this.log.warn({ code: String(code), messageId: key.id, chat: key.remoteJid, botMessage }, botMessage
+            const own = [this.socket?.user?.id, this.socket?.user?.lid].filter(Boolean).map(userOf);
+            const toOwnDevice = own.includes(userOf(key.remoteJid));
+            const detail = { code: String(code), messageId: key.id, chat: key.remoteJid, botMessage };
+            if (toOwnDevice) {
+                const retried = this.outgoing.ownRetryOf(key.id);
+                const retriedToThisDevice = Boolean(retried) && deviceOfJid(retried.participant) === deviceOfJid(key.remoteJid);
+                this.log.warn({ ...detail, quiet: true, device: deviceOfJid(key.remoteJid), retriedToThisDevice, secondsAfterRetry: retried ? Math.round((Date.now() - retried.at) / 1000) : null }, 'WhatsApp menolak satu salinan pesan untuk perangkat toko yang lain, bukan pesan ke pelanggan');
+                continue;
+            }
+            this.log.warn(detail, botMessage
                 ? 'WhatsApp menolak satu balasan bot ke pelanggan, jadi pesan itu mungkin tidak sampai'
                 : 'WhatsApp menolak satu pesan dari perangkat toko');
         }
@@ -254,6 +264,7 @@ export class Session {
         if (qr) {
             clearTimeout(this.connectionTimer);
             this.qr = await QRCode.toDataURL(qr, { margin: 1, width: 360 });
+            this.awaitingScan = true;
             this.qrExpiresAt = Date.now() + 20000;
             await this.#setState('qr');
 
@@ -270,6 +281,10 @@ export class Session {
             this.attempts = 0;
             this.lastError = null;
             this.me = this.socket?.user ?? null;
+            if (this.awaitingScan) {
+                this.awaitingScan = false;
+                noteRelink('nomor ditautkan', { perangkat: deviceOfJid(this.socket?.user?.id) });
+            }
             this.phoneNumber = this.me?.id ? this.me.id.split(':')[0].split('@')[0] : null;
 
             await this.#setState('connected', {
@@ -324,8 +339,10 @@ export class Session {
 
             if (loggedOut) {
                 this.healing.stop();
+                noteRelink('dilepas dari HP');
                 await this.clearCredentials?.();
                 this.healing.reset();
+                this.#wipeDeviceState();
                 await this.#setState('logged_out', { last_error: 'Perangkat dilepas dari HP. Scan QR lagi.' });
                 this.log.warn('sesi dilepas dari HP, kredensial dibersihkan');
 
@@ -616,6 +633,14 @@ export class Session {
         await this.#setState('disconnected');
     }
 
+    #wipeDeviceState() {
+        const cleared = clearSessionState(this.key);
+        this.retryCounterCache = makePlaceholderCache();
+        this.decryptCache = makePlaceholderCache(15 * 60000);
+        this.outgoing.ownRetries.clear();
+        this.log.info(cleared, 'sisa data perangkat lama dibersihkan setelah logout');
+    }
+
     async logout() {
         clearInterval(this.inboxTimer);
         this.healing.stop();
@@ -637,6 +662,7 @@ export class Session {
         const { clear } = await useSqliteAuthState(this.id);
         await clear();
         this.healing.reset();
+        this.#wipeDeviceState();
 
         this.socket = null;
         this.qr = null;

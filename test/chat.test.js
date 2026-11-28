@@ -643,3 +643,109 @@ test('no word in the shop data is mistaken for a product by the typo match, and 
         assert.equal(r.product, product, `"${text}" is still understood as ${product}`);
     }
 });
+
+test('the AI is told the customer name and origin apart, and to greet only by that name (client, 2026-11-28: greeted as "Dari SMK Telkom Malang")', async () => {
+    const seen = [];
+    const ask = async (input) => (seen.push(input), answer());
+    await withAi(() => chatTurn({ step: 'new' }, { text: 'Hai kak, aku aditya dari smk telkom malang mau nanya-nanya nih!', who: 't-origin', autoGreeted: true }, { media, ask }));
+    assert.equal(seen.length, 1);
+    assert.equal(String(seen[0].name).toLowerCase(), 'aditya');
+    assert.equal(String(seen[0].origin).toLowerCase(), 'smk telkom malang');
+
+    const requests = [];
+    const fetchImpl = async (url, options) => {
+        requests.push(JSON.parse(options.body).messages);
+        return { ok: true, json: async () => ({ message: { content: JSON.stringify({ balasan: 'Siap kak', kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) } }) };
+    };
+    await withAi(() => askChat({ text: 'mau tanya', name: 'aditya', origin: 'smk telkom malang', greeted: true }, { media, fetchImpl }));
+    const [system, user] = requests[0];
+    assert.match(user.content, /Nama pelanggan: aditya/);
+    assert.match(user.content, /Asal pelanggan \(bukan nama\): smk telkom malang/);
+    assert.match(system.content, /Sapa pelanggan hanya "Kak" atau "Kak \{Nama pelanggan\}"/);
+    assert.match(system.content, /Asal, sekolah, atau instansi bukan nama/);
+});
+
+test('names are only real names: roles, status, products and places are never saved as a name (client, 2026-11-28)', async () => {
+    const { classifyWithRules } = await import('../src/bot/classify-rules.js');
+    const nameOf = (text) => classifyWithRules({ text, step: 'new', usePatterns: false }).name?.toLowerCase() ?? null;
+
+    for (const text of ['saya ketua panitia', 'saya wakil ketua osis', 'saya guru di smp 2', 'aku mahasiswa unesa', 'saya reseller kaos', 'saya owner brand clothing', 'pagi kak, saya customer lama', 'saya wali murid', 'saya sangat butuh cepat', 'saya bendahara kelas 12', 'saya anggota osis sma 1', 'saya dari smk telkom malang mau pesan kaos', 'saya mau tanya soal jaket']) {
+        assert.equal(nameOf(text), null, `"${text}" has no name`);
+    }
+
+    for (const [text, name] of [['Hai kak, aku aditya dari smk telkom malang mau nanya-nanya nih!', 'aditya'], ['halo kak saya budi dari jogja', 'budi'], ['nama saya Rina Kartika dari Bandung', 'rina kartika'], ['perkenalkan saya Dewi', 'dewi'], ['saya Dian, mau tanya jersey', 'dian'], ['Saya Andi Setiawan', 'andi setiawan']]) {
+        assert.equal(nameOf(text), name, `"${text}" keeps its name`);
+    }
+});
+
+test('a name written by the AI is saved only when the customer said it and it is a real name, never the school or city (client, 2026-11-28)', async () => {
+    const { trustedName } = await import('../src/bot/chat.js');
+    const said = { texts: ['Hai kak, aku aditya dari smk telkom malang mau nanya-nanya nih!'], origin: 'smk telkom malang' };
+
+    assert.equal(trustedName('Aditya', said), 'Aditya');
+    assert.equal(trustedName('Dari SMK Telkom Malang', said), null, 'the origin is not a name');
+    assert.equal(trustedName('SMK Telkom Malang', said), null);
+    assert.equal(trustedName('Budi', said), null, 'a name the customer never wrote is invented');
+    assert.equal(trustedName('Ketua Panitia', { texts: ['saya ketua panitia'], origin: null }), null, 'a role is not a name');
+    assert.equal(trustedName('Aditya 123', said), null);
+
+    const turn = await withAi(() => chatTurn({ step: 'new' }, { text: said.texts[0], who: 't-name-ai', autoGreeted: true }, { media, ask: async () => answer({ name: 'Dari SMK Telkom Malang' }) }));
+    assert.equal(turn.patch.name, 'Aditya', 'the rule-found name wins and the AI one is ignored');
+
+    const other = await withAi(() => chatTurn({ step: 'chat' }, { text: 'mau tanya jersey, saya dari smk telkom malang', who: 't-name-ai2' }, { media, ask: async () => answer({ name: 'Dari SMK Telkom Malang' }) }));
+    assert.equal(other.patch.name ?? null, null, 'a wrong AI name is not stored');
+});
+
+test('a reply never calls the customer by their school or city: the exact reply from the client screenshot is cleaned (2026-11-28)', async () => {
+    const { withoutOriginAsName } = await import('../src/bot/chat.js');
+    const origin = 'SMK Telkom Malang';
+
+    assert.equal(withoutOriginAsName('Dari SMK Telkom Malang! Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?', origin), 'Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?');
+    assert.equal(withoutOriginAsName('Halo Kak SMK Telkom Malang, ada yang bisa dibantu?', origin), 'Halo Kak, ada yang bisa dibantu?');
+    assert.equal(withoutOriginAsName('Siap Kak Aditya, untuk SMK Telkom Malang kami bisa buatkan PDL.', origin), 'Siap Kak Aditya, untuk SMK Telkom Malang kami bisa buatkan PDL.', 'the school stays when it is part of the content');
+    assert.equal(withoutOriginAsName('Salam kenal ya Kak 😊', origin), 'Salam kenal ya Kak 😊');
+    assert.equal(withoutOriginAsName('Dari SMK Telkom Malang! Salam kenal', null), 'Dari SMK Telkom Malang! Salam kenal');
+
+    const turn = await withAi(() => chatTurn({ step: 'new' }, { text: 'Hai kak, aku aditya dari smk telkom malang mau nanya-nanya nih!', who: 't-reply-clean', autoGreeted: true }, { media, ask: async () => answer({ reply: 'Dari SMK Telkom Malang! Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?' }) }));
+    assert.deepEqual(texts(turn.actions), ['Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?']);
+});
+
+test('migration 030 adds role and product words to the not-a-name list for existing clients, once, and respects what the shop removed', async () => {
+    const Database = (await import('better-sqlite3')).default;
+    const { runMigrations } = await import('../src/migrations.js');
+    const db = new Database(':memory:');
+    runMigrations(db);
+    const has = (word) => Boolean(db.prepare(`SELECT 1 FROM word_lists WHERE list = 'bukan_nama' AND word = ?`).get(word));
+    for (const word of ['ketua', 'guru', 'reseller', 'customer', 'mahasiswa', 'sangat']) assert.ok(has(word), `${word} is not a name`);
+
+    db.prepare(`DELETE FROM migrations WHERE id = '030_role_and_product_words_are_not_names'`).run();
+    db.prepare(`DELETE FROM word_lists WHERE list = 'bukan_nama' AND word IN ('ketua', 'guru')`).run();
+    db.prepare(`INSERT OR IGNORE INTO seed_removed (kind, value, removed_at) VALUES ('word:bukan_nama', 'guru', ?)`).run(new Date().toISOString());
+    runMigrations(db);
+    assert.ok(has('ketua'), 'a missing word comes back');
+    assert.equal(has('guru'), false, 'a word the shop removed stays removed');
+    db.close();
+});
+
+test('the greeting that is already sent is cut off whole, including the school or city after the name: the exact message from the client screenshot (2026-11-28)', async () => {
+    const { dropGreeting } = await import('../src/bot/ai-text.js');
+    const aiReply = 'Hai Kak Aditya dari SMK Telkom Malang! Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?';
+    const expected = 'Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?';
+
+    assert.equal(dropGreeting(aiReply, 'Aditya', 'SMK Telkom Malang'), expected);
+    assert.equal(dropGreeting(aiReply, 'Aditya'), expected, 'also when the origin is not known');
+    assert.equal(dropGreeting('Hai Kak Aditya dari Malang. Salam kenal ya', 'Aditya', 'SMK Telkom Malang'), 'Salam kenal ya', 'a different place than the recorded one');
+
+    assert.equal(dropGreeting('Halo Kak Budi, dari data kami minimal 6 pcs ya.', 'Budi'), 'Dari data kami minimal 6 pcs ya.', 'a real sentence starting with dari stays');
+    assert.equal(dropGreeting('Dari data kami minimal 6 pcs ya.', 'Budi'), 'Dari data kami minimal 6 pcs ya.');
+    assert.equal(dropGreeting('Halo Kak Budi dari Malang.', 'Budi'), 'Dari Malang.', 'a reply that is only the greeting is never emptied');
+
+    let sent = '';
+    const fetchImpl = async (url, options) => {
+        sent = JSON.parse(options.body).messages.at(-1).content;
+        return { ok: true, json: async () => ({ message: { content: JSON.stringify({ balasan: aiReply, kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: 'Aditya', produk: '', terjawab: [] }) } }) };
+    };
+    const result = await withAi(() => askChat({ text: 'Hai kak, aku aditya dari smk telkom malang mau nanya-nanya nih!', name: 'Aditya', origin: 'SMK Telkom Malang', greeted: true }, { media, fetchImpl }));
+    assert.equal(result.reply, expected);
+    assert.match(sent, /Nama pelanggan: Aditya/);
+});

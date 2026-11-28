@@ -42,3 +42,10 @@ export function pruneRetryMessages() {
     run(`DELETE FROM wa_retry_messages WHERE created_at < datetime('now', '-7 days')
         AND NOT EXISTS (SELECT 1 FROM outgoing_queue q WHERE q.session_key = wa_retry_messages.session_key AND q.id = wa_retry_messages.message_id)`);
 }
+
+export function clearSessionState(sessionKey) {
+    const queue = run('DELETE FROM outgoing_queue WHERE session_key = ?', [sessionKey]).changes;
+    const retry = run('DELETE FROM wa_retry_messages WHERE session_key = ?', [sessionKey]).changes;
+
+    return { queue, retry };
+}
