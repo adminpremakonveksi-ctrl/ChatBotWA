@@ -257,6 +257,30 @@ test('the temporary unreadable-message hold ends after three minutes', (t) => {
     assert.equal(f.healing.waitingForOwn(failure().key.remoteJid), false, 'never held forever');
 });
 
+test('a stream of new unreadable store-device messages cannot extend the hold past three minutes from the first', (t) => {
+    const handed = [];
+    const f = fixture(t, { onUnresolvedOwn: (key) => handed.push(key.id) });
+    const chat = failure().key.remoteJid;
+    f.healing.failed(failure('FIRST'));
+    for (let i = 0; i < 10; i++) {
+        f.advance(60000);
+        f.healing.failed(failure(`NEXT${i}`));
+    }
+    assert.equal(f.healing.waitingForOwn(chat), false, 'newer failures do not restart the clock');
+    assert.ok(handed.includes('FIRST') && handed.includes('NEXT9'), 'every unreadable message of that chat is handed to CS');
+    assert.equal(f.healing.waitingForOwn('another@lid'), false);
+});
+
+test('status reports how long recovery has run and marks it stuck after twenty minutes', (t) => {
+    const f = fixture(t);
+    assert.deepEqual([f.healing.status().stuck, f.healing.status().oldestMinutes], [false, 0]);
+    f.healing.failed(failure());
+    f.advance(19 * 60000);
+    assert.equal(f.healing.status().stuck, false);
+    f.advance(2 * 60000);
+    assert.deepEqual([f.healing.status().stuck, f.healing.status().oldestMinutes], [true, 21]);
+});
+
 test('messages the phone never resends are released after 30 minutes and reported once an hour with the chats to check', async (t) => {
     const f = fixture(t);
     const customer = { key: { remoteJid: '628111@s.whatsapp.net', fromMe: false, id: 'CUST1' }, err: new Error('No matching sessions found for message') };
@@ -307,7 +331,7 @@ test('every phone message unreadable: the bot renews its session with the phone 
     assert.ok(f.calls.filter((c) => c[0] === 'sessions').length >= 3);
     assert.equal(f.healing.status().needsRelink, true);
     assert.equal(said().filter((l) => /Pemulihan sesi HP utama/.test(l[2])).length, 1);
-    assert.match(said().find((l) => /Pemulihan sesi HP utama/.test(l[2]))[2], /belum berhasil setelah 30 menit[\s\S]*Scan ulang menjadi pilihan terakhir/);
+    assert.match(said().find((l) => /Pemulihan sesi HP utama/.test(l[2]))[2], /belum berhasil setelah 30 menit[\s\S]*scan ulang \(relog\) WhatsApp[\s\S]*Perangkat admin tidak perlu dilepas/);
     assert.equal(new MessageHealing(f.options).status().needsRelink, true);
 });
 

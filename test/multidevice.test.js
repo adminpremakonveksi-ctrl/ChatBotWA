@@ -6,7 +6,7 @@ import { Bot } from '../src/bot/bot.js';
 import { Session } from '../src/session.js';
 import { config } from '../src/config.js';
 import { now, run } from '../src/db.js';
-import { enqueueDelivery, pendingDeliveries } from '../src/delivery.js';
+import { cancelDeliveries, enqueueDelivery, pendingDeliveries } from '../src/delivery.js';
 import { loadConversation } from '../src/bot/store.js';
 import { BufferJSON, Curve, generateSignalPubKey, initAuthCreds } from 'baileys';
 import { makeLibSignalRepository } from 'baileys/lib/Signal/libsignal.js';
@@ -298,4 +298,18 @@ test('unreadable admin message arriving during typing blocks delivery then hands
     assert.equal(pendingDeliveries(f.key).length, 0);
     assert.equal(loadConversation(f.key, customer).handover_reason, 'pesan perangkat toko belum terbaca');
     assert.equal(loadConversation(f.key, '628222222222@s.whatsapp.net').step, 'new');
+});
+
+test('owner alerts and staff messages are sent even while that chat has an unreadable store-device message', async (t) => {
+    const original = config.bot.typingMs;
+    config.bot.typingMs = 0;
+    t.after(() => { config.bot.typingMs = original; });
+    const f = sendingSession();
+    f.release();
+    f.session.healing.failed(unreadable('owner-chat-unreadable', '999:66@lid'));
+    await assert.rejects(f.bot.flushPending(f.key, f.session, customer), { code: 'RECOVERY_PENDING' });
+    assert.equal(f.sent(), 0);
+    cancelDeliveries(f.key, customer);
+    await f.bot.sendNotice(f.key, f.session, customer, 'Peringatan untuk pemilik');
+    assert.equal(f.sent(), 1);
 });

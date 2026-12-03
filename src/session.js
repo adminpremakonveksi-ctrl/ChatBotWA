@@ -459,8 +459,9 @@ export class Session {
         return generateMessageIDV2(this.socket?.user?.id);
     }
 
-    async send(jid, action, messageId, canSend = () => true) {
-        if (this.healing.waitingForOwn(jid, conversationJid, (id) => this.bot.isBotMessage(id))) {
+    async send(jid, action, messageId, canSend = () => true, { ignoreHold = false } = {}) {
+        const held = () => !ignoreHold && this.healing.waitingForOwn(jid, conversationJid, (id) => this.bot.isBotMessage(id));
+        if (held()) {
             throw Object.assign(new Error('Menunggu pemulihan pesan dari HP agar bot tidak menimpa balasan CS'), { code: 'RECOVERY_PENDING' });
         }
         if (this.state !== 'connected' || !this.socket) {
@@ -477,7 +478,7 @@ export class Session {
 
         const canDeliver = () => {
             if (this.socket !== socket || this.state !== 'connected') throw new Error('Connection Closed');
-            if (this.healing.waitingForOwn(jid, conversationJid, (id) => this.bot.isBotMessage(id))) {
+            if (held()) {
                 throw Object.assign(new Error('Menunggu pemulihan pesan dari perangkat toko'), { code: 'RECOVERY_PENDING' });
             }
             return canSend();

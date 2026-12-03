@@ -128,12 +128,12 @@ test('Siap mulai: no internet, wrong PC clock and a lost WhatsApp each say what 
     assert.equal(r.checks.find((c) => c.key === 'wa').ok, true);
 });
 
-test('Siap mulai: failed phone recovery keeps admin devices linked and makes QR a last resort', async () => {
+test('Siap mulai: failed phone recovery tells the owner to re-link while keeping admin devices linked', async () => {
     const manager = { list: () => [{ state: 'connected', connected: true, phoneNumber: '62812', healing: { ownSessionBroken: true, needsRelink: true } }] };
     const r = await startupChecks({ manager, fresh: true, fetchImpl: async () => ({ ok: true, status: 200, headers: new Headers() }) });
     const wa = r.checks.find((c) => c.key === 'wa');
     assert.equal(wa.ok, false);
-    assert.match(wa.fix, /Jangan lepas perangkat admin[\s\S]*Scan ulang \(kunci baru\)[\s\S]*pilihan terakhir/);
+    assert.match(wa.fix, /scan ulang \(relog\)[\s\S]*Scan ulang \(kunci baru\)[\s\S]*Jangan lepas perangkat admin/);
 });
 
 test('Siap mulai: unreadable messages from another linked device are a note, never a request to unlink it', async () => {

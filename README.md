@@ -140,6 +140,9 @@ tidak memicu reconnect seluruh akun. Pesan duplikat yang sudah terbaca diabaikan
 termasuk setelah restart. Error penghitung pesan saja tidak membuktikan bot
 ganda atau pairing rusak. Scan ulang menjadi pilihan terakhir setelah pemulihan
 HP utama gagal, bukan tindakan otomatis untuk setiap error perangkat admin.
+Begitu syaratnya terpenuhi (dua pembaruan sesi HP selesai dan 30 menit gagal),
+dasbor, Siap mulai dan WhatsApp pemilik memakai kalimat langsung: perbaikan
+otomatis tidak berhasil, tolong scan ulang; perangkat admin tidak perlu dilepas.
 
 - Rekap pelanggan ke WhatsApp CS: 07.30 Senin–Sabtu secara bawaan.
 - Backup dan pembersihan chat: 03.00.

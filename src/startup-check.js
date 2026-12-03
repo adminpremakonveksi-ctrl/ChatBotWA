@@ -29,8 +29,8 @@ function whatsapp(main) {
     if (!main) return check('wa', 'Nomor WhatsApp tersambung', false, 'Belum ada nomor.', 'Tambahkan nomor dan scan QR di kartu WhatsApp.');
     if (main.connected && main.healing?.needsRelink) {
         return check('wa', 'Nomor WhatsApp tersambung', false,
-            `Tersambung (+${main.phoneNumber ?? ''}), tapi pemulihan pesan HP utama belum berhasil.`,
-            'Periksa koneksi HP dan detail perangkat. Jangan lepas perangkat admin. Scan ulang (kunci baru) menjadi pilihan terakhir setelah pemeriksaan.');
+            `Tersambung (+${main.phoneNumber ?? ''}), tapi bot sudah mencoba memperbaiki sendiri dan tidak berhasil.`,
+            'Tolong scan ulang (relog) WhatsApp: tekan "Scan ulang (kunci baru)" di kartu WhatsApp, lalu scan QR dari HP toko. Jangan lepas perangkat admin.');
     }
     if (main.connected && main.healing?.selfCopies) {
         return check('wa', 'Nomor WhatsApp tersambung', false,

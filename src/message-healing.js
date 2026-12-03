@@ -22,6 +22,7 @@ export const senderKind = (p, ownDevice = null) => {
 };
 export const OWN_HOLD_MS = 3 * MINUTE;
 export const GIVE_UP_MS = 30 * MINUTE;
+export const STUCK_MS = 20 * MINUTE;
 const GIVE_UP_ANYWAY_MS = 2 * 60 * MINUTE;
 export const OWN_BROKEN_COUNT = 5;
 export const OWN_REFRESH_AFTER_MS = 2 * MINUTE;
@@ -199,11 +200,18 @@ export class MessageHealing {
         return this.state.pending.filter((p) => this.kind(p) === 'self').length;
     }
     status() {
-        return { selfCopies: this.selfCopies(), otherDevices: this.otherDevices(), pending: this.state.pending.length, recovered: this.state.healed, lost: this.state.lost, ownSessionBroken: this.ownSessionBroken(), selfHealing: this.ownSessionBroken() && !this.needsRelink(), needsRelink: this.needsRelink(), needsAttention: this.state.pending.some((p) => this.clock() - p.since >= 5 * MINUTE) };
+        const oldestMs = this.state.pending.length ? this.clock() - Math.min(...this.state.pending.map((p) => p.since)) : 0;
+        return { oldestMinutes: Math.floor(oldestMs / MINUTE), stuck: oldestMs >= STUCK_MS, selfCopies: this.selfCopies(), otherDevices: this.otherDevices(), pending: this.state.pending.length, recovered: this.state.healed, lost: this.state.lost, ownSessionBroken: this.ownSessionBroken(), selfHealing: this.ownSessionBroken() && !this.needsRelink(), needsRelink: this.needsRelink(), needsAttention: this.state.pending.some((p) => this.clock() - p.since >= 5 * MINUTE) };
     }
     waitingForOwn(jid, canonical = (value) => value, isBotMessage = () => false) {
         this.handoverUnresolvedOwn(isBotMessage);
-        return this.state.pending.some((p) => p.key.fromMe && this.clock() - p.since < OWN_HOLD_MS && canonical(p.key.remoteJid) === canonical(jid) && !isBotMessage(p.key.id));
+        const own = this.state.pending.filter((p) => p.key.fromMe && canonical(p.key.remoteJid) === canonical(jid) && !isBotMessage(p.key.id));
+        if (!own.length) return false;
+        if (this.clock() - Math.min(...own.map((p) => p.since)) < OWN_HOLD_MS) return true;
+        let changed = false;
+        for (const p of own) changed = this.handoverOwn(p, isBotMessage) || changed;
+        if (changed) this.save();
+        return false;
     }
     handoverUnresolvedOwn(isBotMessage = (id) => this.storedSeen(id)) {
         let changed = false;
@@ -298,7 +306,7 @@ export class MessageHealing {
                 const own = pending.filter((p) => this.kind(p) === 'phone');
                 this.log.warn(
                     { unreadableFromPhone: own.length, key: own[0]?.key, err: own[0]?.error },
-                    'Pemulihan sesi HP utama belum berhasil setelah 30 menit. Periksa koneksi HP dan log perangkat; Scan ulang menjadi pilihan terakhir. Ini belum membuktikan pairing rusak atau ada bot ganda.',
+                    'Pemulihan sesi HP utama belum berhasil setelah 30 menit. Bot sudah memperbarui sesi enkripsi otomatis dan tetap tidak bisa membuka pesan dari HP toko, jadi tolong scan ulang (relog) WhatsApp dari dashboard. Perangkat admin tidak perlu dilepas.',
                 );
             }
         } else if (pending.length && this.clock() - Math.min(...pending.map((p) => p.since)) >= 5 * MINUTE) {

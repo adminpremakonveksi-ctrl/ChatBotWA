@@ -442,7 +442,7 @@ export class Bot {
             }
             if (!row.staff && !this.isActive() && !row.action.selfTest) return;
             if (!pendingDeliveries(sessionKey, jid).some((r) => r.id === row.id)) continue;
-            await transport.send(jid, row.action, row.id, () => pendingDeliveries(sessionKey, jid).some((pending) => pending.id === row.id));
+            await transport.send(jid, row.action, row.id, () => pendingDeliveries(sessionKey, jid).some((pending) => pending.id === row.id), { ignoreHold: Boolean(row.staff) });
             completeDelivery(row.id);
         }
     }
