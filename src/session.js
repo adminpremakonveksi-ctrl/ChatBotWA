@@ -16,16 +16,16 @@ import makeWASocket, {
 } from 'baileys';
 
 import { useSqliteAuthState } from './auth-state.js';
-import { recordSyncError, syncCatalog, testCatalog } from './bot/catalog.js';
+import { NO_CATALOG_LINK_NOTE, recordSyncError, syncCatalog, testCatalog } from './bot/catalog.js';
 import { healed } from './heal-log.js';
-import { noteRelink } from './relink-log.js';
+import { disconnectDetail, disconnectText, noteRelink } from './relink-log.js';
 import { logMessage, markHandover, markSeen, wasSeen } from './bot/store.js';
 import { isBotActive } from './bot/schedule.js';
 import { fixDeviceCacheNotifications, fixMexNotifications, makePlaceholderCache, sessionHandledLog } from './baileys-fixes.js';
 import { conversationJid, learnFromKey, setOwnIdentity, userOf, withLidFallback } from './lid.js';
 import { MIME } from './bot/media.js';
 import { config } from './config.js';
-import { db, getSetting, now, run, setSetting } from './db.js';
+import { all, db, getSetting, now, run, setSetting } from './db.js';
 import { logger } from './logger.js';
 import { MessageHealing, deviceOfJid } from './message-healing.js';
 import { incomingRows } from './inbox.js';
@@ -39,6 +39,9 @@ const RECONNECTS_BEFORE_ALERT = 3;
 const CATALOG_FIRST_DELAY_MS = 60000;
 const CATALOG_RETRY_MS = [3 * 60000, 10 * 60000];
 const CATALOG_LONG_RETRY_MS = [30 * 60000, 2 * 3600000, 6 * 3600000];
+const INTAKE_REPORT_MS = 3600000;
+
+const freshIntake = () => ({ events: 0, notify: 0, append: 0, customers: 0, ownDevices: 0, waiting: 0 });
 
 const IGNORED_TYPES = new Set([
     'protocolMessage',
@@ -85,6 +88,10 @@ export class Session {
         this.stopping = false;
         this.reconnectTimer = null;
         this.generation = 0;
+        this.intake = freshIntake();
+        this.drops = 0;
+        this.connectedAt = null;
+        this.disconnectedAt = null;
         this.retryCounterCache = makePlaceholderCache();
         this.decryptCache = makePlaceholderCache(15 * 60000);
         this.log = logger.child({ session: row.key });
@@ -232,6 +239,7 @@ export class Session {
         });
         socket.ev.on('messages.upsert', (event) => {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return;
+            this.#countIntake(event);
             this.#onMessages(event).catch((error) => this.log.error({ err: error.message }, 'gagal memproses pesan WhatsApp'));
         });
         socket.ev.on('messages.update', (updates) => {
@@ -295,7 +303,9 @@ export class Session {
             });
             if (this.stopping || this.socket !== socket) return;
 
-            this.log.info({ number: this.phoneNumber }, 'tersambung');
+            this.log.info({ number: this.phoneNumber, offlineDetik: this.disconnectedAt ? Math.round((Date.now() - this.disconnectedAt) / 1000) : null }, 'tersambung');
+            this.connectedAt = Date.now();
+            this.disconnectedAt = null;
             this.healing.tick();
             clearTimeout(this.reconnectTimer);
             clearInterval(this.deliveryTimer);
@@ -308,6 +318,9 @@ export class Session {
             flush();
             this.deliveryTimer = setInterval(flush, 30000);
             this.deliveryTimer.unref?.();
+            clearInterval(this.intakeTimer);
+            this.intakeTimer = setInterval(() => this.#reportIntake(), INTAKE_REPORT_MS);
+            this.intakeTimer.unref?.();
             clearInterval(this.inboxTimer);
             this.inboxTimer = setInterval(() => {
                 if (this.state === 'connected' && this.socket === socket) {
@@ -329,6 +342,10 @@ export class Session {
             clearInterval(this.catalogTimer);
             clearInterval(this.deliveryTimer);
             clearInterval(this.inboxTimer);
+            clearInterval(this.intakeTimer);
+            this.drops++;
+            this.connectedAt = null;
+            this.disconnectedAt ??= Date.now();
 
             const statusCode = lastDisconnect?.error?.output?.statusCode ?? null;
             const loggedOut = statusCode === DisconnectReason.loggedOut;
@@ -338,13 +355,14 @@ export class Session {
             this.lastError = lastDisconnect?.error?.message ?? null;
 
             if (loggedOut) {
+                const why = disconnectDetail(lastDisconnect?.error);
                 this.healing.stop();
-                noteRelink('dilepas dari HP');
+                noteRelink('dilepas dari HP', disconnectText(why));
                 await this.clearCredentials?.();
                 this.healing.reset();
                 this.#wipeDeviceState();
                 await this.#setState('logged_out', { last_error: 'Perangkat dilepas dari HP. Scan QR lagi.' });
-                this.log.warn('sesi dilepas dari HP, kredensial dibersihkan');
+                this.log.warn({ ...why }, 'sesi dilepas dari HP, kredensial dibersihkan');
 
                 return;
             }
@@ -391,7 +409,10 @@ export class Session {
 
     async #onMessages({ messages, type }) {
         for (const message of messages) {
-            if (message.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT) continue;
+            if (message.messageStubType === proto.WebMessageInfo.StubType.CIPHERTEXT) {
+                this.intake.waiting++;
+                continue;
+            }
             if (message.message) this.healing.received(message.key);
             if (message.key?.fromMe && this.bot.isBotMessage(message.key.id)) rememberRetryMessage(this.key, message);
             learnFromKey(message.key);
@@ -418,6 +439,7 @@ export class Session {
             if (selfTest) {
                 if (this.bot.isBotMessage(message.key.id) || !isRecent(message)) continue;
             } else if (message.key.fromMe) {
+                this.intake.ownDevices++;
                 this.bot.onOwnMessage(this.key, { jid, id: message.key.id, text });
                 continue;
             } else if (type !== 'notify') {
@@ -439,9 +461,49 @@ export class Session {
             const quoted = Session.quotedText(content);
 
             this.log.info({ from: jid, type: contentType, text, selfTest }, selfTest ? 'pesan uji dari nomor sendiri' : 'pesan masuk');
+            if (!selfTest) this.#noteIncoming();
 
             this.bot.onIncoming(this.key, this, { jid, id: message.key.id, text, hasImage, hasAudio, attachment, quoted, selfTest });
         }
+    }
+
+    #countIntake({ messages, type }) {
+        this.intake.events += messages?.length ?? 0;
+        if (type === 'notify' || type === 'append') this.intake[type] += messages?.length ?? 0;
+    }
+
+    #noteIncoming() {
+        this.intake.customers++;
+        try { setSetting('incoming:last_at', now()); } catch (error) { this.log.info({ err: error.message }, 'waktu pesan pelanggan terakhir tidak tersimpan'); }
+    }
+
+    #hourlyState() {
+        const rows = all(
+            `SELECT direction, COUNT(*) AS n FROM message_log WHERE session_key = ? AND created_at >= datetime('now', '-1 hours') GROUP BY direction`,
+            [this.key],
+        );
+        const drops = this.drops;
+        this.drops = 0;
+
+        return {
+            keadaan: this.state,
+            tersambungMenit: this.connectedAt ? Math.round((Date.now() - this.connectedAt) / 60000) : null,
+            putusSejam: drops,
+            botAktif: isBotActive(),
+            riwayatSejam: Object.fromEntries(rows.map((row) => [row.direction, row.n])),
+            antreanKeluar: pendingDeliveries(this.key).length,
+            antreanMasuk: incomingRows(this.key).length,
+            pemulihan: this.healing.report(),
+            pesanPelangganTerakhir: getSetting('incoming:last_at'),
+        };
+    }
+
+    #reportIntake() {
+        const summary = this.intake;
+        this.intake = freshIntake();
+        let state;
+        try { state = this.#hourlyState(); } catch (error) { state = { keadaanTidakTerbaca: error.message }; }
+        this.log.info({ ...summary, ...state }, 'ringkasan pesan satu jam');
     }
 
     #learnOwnLid(me) {
@@ -605,15 +667,16 @@ export class Session {
 
     #catalogFailed(error, attempts, { repeat = false } = {}) {
         try {
-            recordSyncError(error);
+            recordSyncError(error.noLinkTimeout ? NO_CATALOG_LINK_NOTE : error);
         } catch (writeError) {
             this.log.error({ err: writeError.message }, 'gagal menyimpan error katalog');
         }
-        this.log[repeat ? 'info' : 'warn']({ err: error.message, attempts }, 'katalog WhatsApp gagal dibaca');
+        this.log[repeat || error.noLinkTimeout ? 'info' : 'warn']({ err: error.message, attempts }, 'katalog WhatsApp gagal dibaca');
     }
 
     async stop() {
         clearInterval(this.inboxTimer);
+        clearInterval(this.intakeTimer);
         this.healing.stop();
         clearTimeout(this.connectionTimer);
         ++this.generation;

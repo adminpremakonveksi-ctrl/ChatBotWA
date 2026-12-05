@@ -48,7 +48,7 @@ function whatsapp(main) {
     if (main.connected) return check('wa', 'Nomor WhatsApp tersambung', true, `+${main.phoneNumber ?? ''}`);
     const fixes = {
         qr: 'Buka WhatsApp Business di HP toko > Perangkat tertaut > Tautkan perangkat, lalu scan QR di kartu WhatsApp.',
-        logged_out: 'Perangkat ini dilepas dari HP. Scan QR lagi di kartu WhatsApp.',
+        logged_out: 'Perangkat ini dilepas dari HP. Scan QR lagi di kartu WhatsApp. Sesudahnya, chat "Menunggu CS" dan pesan yang belum terbaca selama beberapa jam itu normal dan reda sendiri; jangan scan ulang lagi.',
         replaced: 'Nomor ini dipakai bot lain (PC lain / jendela kedua). Matikan yang lain, lalu klik "Sambungkan lagi" di kartu WhatsApp.',
         connecting: 'Sedang menyambung, tunggu sebentar.',
     };

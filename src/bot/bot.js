@@ -2,6 +2,7 @@ import path from 'node:path';
 
 import { config } from '../config.js';
 import { recordActivity } from '../activity.js';
+import { healed } from '../heal-log.js';
 import { logger } from '../logger.js';
 import { db } from '../db.js';
 import { withDeadline } from '../deadline.js';
@@ -48,8 +49,13 @@ export class Bot {
     }
 
     onIncoming(sessionKey, transport, { jid, id, text = '', hasImage = false, hasAudio = false, attachment = null, quoted = null, selfTest = false }) {
-        if (this.store.hasReceived?.(sessionKey, jid, id)) return;
-        const eligible = (selfTest || this.isActive()) && (selfTest || !config.recap.to.includes(this.store.phoneOf(jid)));
+        if (this.store.hasReceived?.(sessionKey, jid, id)) {
+            this.log.info({ jid, id }, 'pesan sudah pernah diterima, tidak diproses lagi');
+
+            return;
+        }
+        const recapNumber = !selfTest && config.recap.to.includes(this.store.phoneOf(jid));
+        const eligible = (selfTest || this.isActive()) && !recapNumber;
         const reset = selfTest && /^\s*#?reset\s*$/i.test(text);
         db.transaction(() => {
             this.store.logMessage({ sessionKey, jid, direction: 'in', waMessageId: id, text: text || attachment?.note || '' });
@@ -57,10 +63,14 @@ export class Bot {
         })();
 
         if (!selfTest && !this.isActive()) {
+            this.log.info({ jid, id }, 'pesan dicatat tetapi tidak dibalas: di luar jam aktif bot');
+
             return;
         }
 
-        if (!selfTest && config.recap.to.includes(this.store.phoneOf(jid))) {
+        if (recapNumber) {
+            this.log.info({ jid, id }, 'pesan dari nomor penerima rekap (pemilik), tidak dibalas bot');
+
             return;
         }
 
@@ -139,6 +149,10 @@ export class Bot {
         } finally {
             for (const id of [...(input.ids ?? []), ...(batch.ids ?? [])]) this.claimedIncoming.delete(`${sessionKey}|${id}`);
         }
+    }
+
+    #logHeld(jid, conversation, stage) {
+        this.log.info({ jid, tahap: stage, alasan: conversation.handover_reason, sejak: conversation.handed_over_at }, 'pesan tidak dibalas bot: chat sedang dipegang CS');
     }
 
     #abandonIncoming(sessionKey, jid, reason) {
@@ -249,7 +263,12 @@ export class Bot {
 
         const conversation = this.store.loadConversation(sessionKey, jid);
 
-        if (conversation.step === 'handed_over') { completeIncoming(sessionKey, ids); return; }
+        if (conversation.step === 'handed_over') {
+            this.#logHeld(jid, conversation, 'sebelum diproses');
+            completeIncoming(sessionKey, ids);
+
+            return;
+        }
 
         const joined = texts.join('\n');
         if (joined.length > 6000 && ids.length) {
@@ -273,7 +292,13 @@ export class Bot {
             const classified = { intent: turn.silent ? 'ai_diam' : 'ai', source: 'ai', selfTest };
 
             this.store.tagIncoming(sessionKey, jid, classified.intent);
-            if (this.store.loadConversation(sessionKey, jid).step === 'handed_over') { completeIncoming(sessionKey, ids); return; }
+            const heldNow = this.store.loadConversation(sessionKey, jid);
+            if (heldNow.step === 'handed_over') {
+                this.#logHeld(jid, heldNow, 'jawaban AI dibuang karena chat diambil CS saat diproses');
+                completeIncoming(sessionKey, ids);
+
+                return;
+            }
             if (ids.length && !incomingRows(sessionKey).some((row) => ids.includes(row.message_id))) return;
 
             return this.#deliver(sessionKey, transport, jid, conversation, text, classified, { ...turn, inboxIds: ids });
@@ -321,7 +346,7 @@ export class Bot {
         });
 
         db.transaction(() => {
-            this.#queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch, who);
+            this.#queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch);
             if (unanswered && !classified.selfTest && !retryable) recordUnanswered(unanswered);
             if (retryable) deferIncoming(sessionKey, inboxIds, silent, retryAfterMs);
             else completeIncoming(sessionKey, inboxIds);
@@ -329,7 +354,7 @@ export class Bot {
         await this.flushPending(sessionKey, transport, jid);
     }
 
-    #queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch, who) {
+    #queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch) {
         let handover = null;
 
         const outgoing = actions.flatMap((action) => {
@@ -398,6 +423,8 @@ export class Bot {
             }
         }
 
+        this.log.info({ jid, balasan: sentCount, diredamKarenaBerulang: suppressed, serahKeCs: handover ?? null, langkah: patch.step ?? conversation.step }, 'hasil pemrosesan pesan');
+
         const { step, ...rest } = patch;
 
         this.store.saveConversation(sessionKey, jid, handover ? rest : patch);
@@ -408,11 +435,20 @@ export class Bot {
 
         if (handover) {
             this.store.markHandover(sessionKey, jid, handover);
-            recordActivity({ source: 'bot', action: `Diserahkan ke CS: ${who}`, detail: handover });
         }
     }
 
+    returnHeldChats() {
+        const returned = this.store.releaseUnreadableHandovers?.() ?? [];
+        if (!returned.length) return returned;
+        this.log.info({ chats: returned.length }, 'chat dikembalikan ke bot: tidak ada balasan CS yang terbaca');
+        healed(`${returned.length} chat kembali dijawab bot setelah pesan perangkat toko tidak terbaca`, 'otomatis');
+
+        return returned;
+    }
+
     async flushPending(sessionKey, transport, onlyJid = null) {
+        this.returnHeldChats();
         const jids = [...new Set(pendingDeliveries(sessionKey, onlyJid).map((row) => row.jid))];
         const results = await Promise.allSettled(jids.map((jid) => {
             const key = `${sessionKey}|${jid}`;
@@ -444,6 +480,7 @@ export class Bot {
             if (!pendingDeliveries(sessionKey, jid).some((r) => r.id === row.id)) continue;
             await transport.send(jid, row.action, row.id, () => pendingDeliveries(sessionKey, jid).some((pending) => pending.id === row.id), { ignoreHold: Boolean(row.staff) });
             completeDelivery(row.id);
+            this.log.info({ jid, id: row.id, jenis: row.action.type, detikSejakDisiapkan: Math.max(0, Math.round((Date.now() - Date.parse(`${row.created_at.replace(' ', 'T')}Z`)) / 1000)), untukStaf: Boolean(row.staff) }, 'balasan terkirim');
         }
     }
 

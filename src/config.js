@@ -48,6 +48,7 @@ export const config = {
         typingMs: number('TYPING_MS', 1500),
 
         handoverHours: number('HANDOVER_HOURS', 24),
+        unreadableReturnMinutes: number('UNREADABLE_RETURN_MINUTES', 30),
         maxMisses: number('MAX_MISSES', 3),
         mode: 'ai',
         resetHours: number('RESET_HOURS', 24),

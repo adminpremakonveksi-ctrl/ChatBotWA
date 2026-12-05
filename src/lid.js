@@ -101,6 +101,23 @@ export function learnFromKey(key = {}) {
     if (isPn(key.remoteJid) && key.senderLid && !key.participant) rememberLid(key.senderLid, key.remoteJid);
 }
 
+const minutesAgo = (stamp, at) => (Number.isFinite(stamp) && stamp > 0 ? Math.max(0, Math.round((at - stamp) / 60000)) : null);
+
+export function sessionSummary(record, at = Date.now()) {
+    const sessions = record && typeof record === 'object' ? record._sessions : null;
+    if (!sessions || typeof sessions !== 'object') return null;
+    const entries = Object.values(sessions).map((entry) => entry?.indexInfo ?? {});
+    const created = entries.map((entry) => entry.created).filter(Number.isFinite);
+    const used = entries.map((entry) => entry.used).filter(Number.isFinite);
+
+    return {
+        total: entries.length,
+        open: entries.filter((entry) => entry.closed === -1).length,
+        newestCreatedMinutesAgo: created.length ? minutesAgo(Math.max(...created), at) : null,
+        lastUsedMinutesAgo: used.length ? minutesAgo(Math.max(...used), at) : null,
+    };
+}
+
 export function withLidFallback(repository, toPn = pnJidOf, cache = null, hasSession = null) {
     const decrypt = repository.decryptMessage.bind(repository);
 
@@ -113,14 +130,21 @@ export function withLidFallback(repository, toPn = pnJidOf, cache = null, hasSes
         return error;
     };
 
-    const records = async (jids) => {
-        if (!hasSession) return undefined;
+    const inspect = async (jids) => {
+        if (!hasSession) return {};
         const found = {};
+        const summary = {};
         for (const jid of jids.filter(Boolean)) {
-            try { found[isLid(jid) ? 'lid' : 'pn'] = Boolean(await hasSession(jid)); } catch {                      }
+            const side = isLid(jid) ? 'lid' : 'pn';
+            try {
+                const record = await hasSession(jid);
+                found[side] = Boolean(record);
+                const info = sessionSummary(record);
+                if (info) summary[side] = info;
+            } catch {                      }
         }
 
-        return found;
+        return { found, summary: Object.keys(summary).length ? summary : undefined };
     };
 
     const attempt = async (args) => {
@@ -129,7 +153,11 @@ export function withLidFallback(repository, toPn = pnJidOf, cache = null, hasSes
         } catch (error) {
             tag(error, args);
             const pn = isLid(args?.jid) ? toPn(args.jid) : null;
-            if (error && typeof error === 'object') error.records ??= await records([args?.jid, pn]);
+            if (error && typeof error === 'object') {
+                const { found, summary } = await inspect([args?.jid, pn]);
+                error.records ??= found;
+                if (summary) error.sessionInfo ??= summary;
+            }
 
             if (!pn || !/no (matching )?sessions?|no session record|invalid prekey id|missing signedprekey/i.test(String(error?.message))) throw error;
 

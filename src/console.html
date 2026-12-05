@@ -630,6 +630,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
         </div>
         <div class="who-banner wait hidden" id="crashNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
         <div class="who-banner wait hidden" id="relinkNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
+        <div class="who-banner cs hidden" id="handoverNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
         <div class="card" id="issueCard">
           <div class="row"><h3 style="flex:1">Masalah 24 jam terakhir</h3><span class="small muted" id="issueWhen"></span></div>
           <p class="hint" id="issueHint">Semua error dan peringatan, jam berapa, apa artinya, dan solusinya. Yang perlu tindakan paling atas; catatan di bawah tidak perlu diapa-apakan. Tersimpan walau bot dimatikan.</p>
@@ -1261,7 +1262,7 @@ async function loadStatus() {
   if (info.botActive) { bp.className = 'pill good pulse'; bp.innerHTML = `<span class="dot"></span>Bot aktif${info.nextChange ? ' · diam dalam ' + countdown(info.nextChange) : ''}`; }
   else { bp.className = 'pill quiet'; bp.innerHTML = `<span class="dot"></span>Bot diam${info.nextChange ? ' · aktif dalam ' + countdown(info.nextChange) : ''}`; }
   $('#brandSub').textContent = `${info.botName} · CS ${info.csName}`;
-  renderRelink(info.relink); renderCrash(info.abrupt); const missing = info.mediaMissing; const nm = $('#navMedia'); nm.textContent = missing; nm.classList.toggle('hidden', !missing);
+  renderRelink(info.relink); renderCrash(info.abrupt); renderHandovers(info); const missing = info.mediaMissing; const nm = $('#navMedia'); nm.textContent = missing; nm.classList.toggle('hidden', !missing);
 }
 
 function drawTimeline() {
@@ -1430,6 +1431,17 @@ $('#shutdownPc').onclick = async () => {
   try { await api('/system/shutdown-pc', { method:'POST', body: JSON.stringify({ confirm: true }) }); } catch (err) { return; }
   sysOverlay('Komputer akan mati dalam 20 detik', 'Bot sudah ditutup rapi. Jangan cabut listrik sebelum komputer benar-benar mati.');
 };
+function renderHandovers(i) {
+  const box = $('#handoverNote');
+  const list = i.handovers ?? [];
+  const last = i.lastIncomingAt ? relinkWhen(i.lastIncomingAt) : null;
+  box.classList.toggle('hidden', !list.length && !last);
+  if (!list.length && !last) return;
+  const total = list.reduce((sum, row) => sum + row.n, 0);
+  const head = list.length ? '<b>' + esc(String(total)) + ' chat diserahkan ke CS dalam 24 jam terakhir</b><span>' + list.map((row) => esc(String(row.n)) + ' chat: ' + esc(row.text)).join('<br>') + '</span>' : '';
+  const incoming = last ? '<span class="small">Pesan pelanggan terakhir yang masuk ke bot: ' + esc(last) + '. Kalau di HP toko ada pesan pelanggan yang lebih baru dari ini, pesannya belum sampai ke bot: tekan "Nyalakan ulang bot" di Pengaturan dan kirim teks galat ke developer.</span>' : '';
+  box.innerHTML = head + incoming;
+}
 function renderRelink(r) {
   const box = $('#relinkNote');
   const show = Boolean(r) && (r.paired >= 2 || r.released >= 1);
@@ -1463,7 +1475,7 @@ const WHO = {
 };
 function whoPill(c) {
   const w = WHO[whoHas(c)];
-  const why = whoHas(c) === 'bot' ? (STEP_LABEL[c.step] || c.step) : (c.handover_reason || '');
+  const why = whoHas(c) === 'bot' ? (STEP_LABEL[c.step] || c.step) : (c.handover_short || c.handover_reason || '');
   return `<span class="pill ${w.pill}"><b>${w.icon} ${w.label}</b>${why ? ' · ' + esc(why) : ''}</span>`;
 }
 function renderConvs() {
@@ -1496,9 +1508,11 @@ function csNotes(c) {
 function whoBanner(c) {
   const who = whoHas(c), w = WHO[who];
   const why = who === 'bot'
-    ? `Bot sedang menangani · ${esc(STEP_LABEL[c.step] || c.step)}. CS tidak perlu membalas dulu.`
+    ? (info && info.botActive === false
+      ? `Bot menangani chat ini hanya di jam aktifnya, dan sekarang di luar jam aktif. Pesan baru menunggu CS sampai bot aktif lagi.`
+      : `Bot sedang menangani · ${esc(STEP_LABEL[c.step] || c.step)}. CS tidak perlu membalas dulu.`)
     : who === 'wait'
-      ? `Bot sudah mengoper (${esc(c.handover_reason || 'alur selesai')}). <b>CS perlu membalas</b> pelanggan ini.`
+      ? `${esc(c.handover_text || c.handover_reason || 'Bot sudah mengoper chat ini.')} <b>CS perlu membalas</b> pelanggan ini.`
       : `CS sedang menangani (${esc(c.handover_reason)}). Bot diam di nomor ini.`;
   return `<div class="who-banner ${who}"><b>${w.icon} ${w.label}</b><span>${why}</span></div>`;
 }
@@ -1569,7 +1583,7 @@ async function openConv(session, jid, quiet) {
     ${briefCard(brief, orderSummary(c, row))}
     <div class="chatwall">${bubbles || '<div class="sys">Belum ada pesan.</div>'}</div>
     <div class="pane-foot">${handed
-      ? `<span class="pill ${c.handover_reason === 'CS membalas' ? 'quiet' : 'warn'}"><span class="dot"></span>${esc(c.handover_reason || 'di CS')}</span><span class="muted small" style="flex:1">Bot diam di nomor ini.</span><button class="btn" data-make-test title="Simpan pesan pelanggan di chat ini sebagai skenario Uji AI">🧪 Jadikan uji</button><button class="btn" onclick='act(${JSON.stringify(session)}, ${JSON.stringify(jid)}, "reset")'>Kembalikan ke bot</button>`
+      ? `<span class="pill ${c.handover_reason === 'CS membalas' ? 'quiet' : 'warn'}"><span class="dot"></span>${esc(c.handover_short || c.handover_reason || 'di CS')}</span><span class="muted small" style="flex:1">Bot diam di nomor ini.</span><button class="btn" data-make-test title="Simpan pesan pelanggan di chat ini sebagai skenario Uji AI">🧪 Jadikan uji</button><button class="btn" onclick='act(${JSON.stringify(session)}, ${JSON.stringify(jid)}, "reset")'>Kembalikan ke bot</button>`
       : `<span class="muted small" style="flex:1">Bot sedang menangani · ${esc(STEP_LABEL[c.step] || c.step)}</span><button class="btn" data-make-test title="Simpan pesan pelanggan di chat ini sebagai skenario Uji AI">🧪 Jadikan uji</button><button class="btn primary" onclick='act(${JSON.stringify(session)}, ${JSON.stringify(jid)}, "handover")'>CS ambil alih</button>`}</div>`;
   const nw = $('.chatwall', pane); if (atBottom || !quiet) nw.scrollTop = nw.scrollHeight;
   $('[data-make-test]', pane).onclick = () => saveAsScenario(c, row, messages);

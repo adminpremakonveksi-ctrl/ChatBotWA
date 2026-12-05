@@ -113,10 +113,10 @@ export async function syncCatalog(socket, { isCurrent = () => true } = {}) {
         const guidance = /timed? ?out/i.test(error.message)
             ? 'Permintaan katalog melewati batas waktu. Katalog terakhir tetap dipakai; timeout tidak membuktikan katalog kosong atau akun bukan WhatsApp Business.'
             : 'Periksa nomor pemilik katalog di Media > Katalog WhatsApp Business dan detail error.';
-        throw new Error(
+        throw Object.assign(new Error(
             `Katalog nomor +${owner.phone} (${owner.source}) tidak terbaca: ${error.message}. ` +
             guidance,
-        );
+        ), { noLinkTimeout: owner.source === 'nomor bot' && /timed? ?out/i.test(error.message) });
     }
 
     const stamp = now();
@@ -139,6 +139,8 @@ export async function syncCatalog(socket, { isCurrent = () => true } = {}) {
 
     return items.length;
 }
+
+export const NO_CATALOG_LINK_NOTE = 'Katalog belum terhubung: WhatsApp tidak menjawab untuk nomor bot. Tempel link katalog toko (wa.me/c/nomor) di kolom Katalog umum kalau bot perlu mengirim katalog. Bot tetap membalas pelanggan seperti biasa.';
 
 export function recordSyncError(error) {
     setSetting('catalog:error', String(error?.message ?? error).slice(0, 300));

@@ -1,5 +1,8 @@
 import { config } from '../config.js';
+import { recordActivity } from '../activity.js';
 import { all, get, now, run } from '../db.js';
+import { logger } from '../logger.js';
+import { CS_REASONS, UNREADABLE_OWN, minutesSince, resumeStep, returnMinutes, returnsToBot } from './handover-reasons.js';
 import { utcOffsetMinutes } from './schedule.js';
 import { normalise } from '../text.js';
 import { wordSet } from './words.js';
@@ -9,6 +12,8 @@ import { cancelIncoming } from '../inbox.js';
 const local = () => `${utcOffsetMinutes() >= 0 ? '+' : ''}${utcOffsetMinutes()} minutes`;
 
 const COLUMNS = ['step', 'name', 'origin', 'product', 'return_step', 'handed_over_at', 'handover_reason', 'last_message_at', 'quantity', 'details', 'detail_index', 'misses', 'notes', 'offered_cs', 'order_info'];
+
+const log = logger.child({ part: 'bot' });
 
 const toDate = (stamp) => (stamp ? new Date(`${stamp.replace(' ', 'T')}Z`) : null);
 
@@ -23,6 +28,10 @@ export function loadConversation(sessionKey, jid, at = new Date()) {
 
     if (!row) {
         return { step: 'new', name: null, origin: null, product: null, return_step: null, quantity: null, details: null, detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null };
+    }
+
+    if (row.step === 'handed_over' && returnsToBot(row.handover_reason) && minutesSince(row.handed_over_at, at) >= returnMinutes()) {
+        return { ...row, step: resumeStep(row), handed_over_at: null, handover_reason: null, misses: 0 };
     }
 
     const expired =
@@ -74,13 +83,54 @@ export function releaseAiFailures() {
     return rows.length;
 }
 
+const whoIs = (jid) => (phoneOf(jid) ? `+${phoneOf(jid)}` : jid.split('@')[0]);
+
+export function releaseUnreadableHandovers(at = new Date()) {
+    const held = all(
+        `SELECT session_key, jid, name, product, order_info, notes, handed_over_at FROM conversations
+         WHERE step = 'handed_over' AND handover_reason = ?`,
+        [UNREADABLE_OWN],
+    ).filter((row) => minutesSince(row.handed_over_at, at) >= returnMinutes());
+
+    for (const row of held) {
+        run(
+            `UPDATE conversations SET step = ?, handed_over_at = NULL, handover_reason = NULL, misses = 0
+             WHERE session_key = ? AND jid = ? AND step = 'handed_over' AND handover_reason = ?`,
+            [resumeStep(row), row.session_key, row.jid, UNREADABLE_OWN],
+        );
+        logMessage({ sessionKey: row.session_key, jid: row.jid, direction: 'step', text: 'kembali ke bot' });
+    }
+
+    return held.map((row) => row.jid);
+}
+
 export function markHandover(sessionKey, jid, reason) {
-    if (['CS membalas', 'diambil alih dari konsol', 'pesan perangkat toko belum terbaca'].includes(reason)) {
+    const before = loadConversation(sessionKey, jid);
+    const held = before.step === 'handed_over';
+    if (reason === UNREADABLE_OWN && held && before.handover_reason !== UNREADABLE_OWN) return;
+    const repeated = held && before.handover_reason === reason;
+    if ([...CS_REASONS, UNREADABLE_OWN].includes(reason)) {
         cancelDeliveries(sessionKey, jid);
         cancelIncoming(sessionKey, jid);
     }
     saveConversation(sessionKey, jid, { step: 'handed_over', handed_over_at: now(), handover_reason: reason });
     logMessage({ sessionKey, jid, direction: 'handover', text: reason });
+    if (repeated) return;
+    const byCs = CS_REASONS.includes(reason);
+    log.info({ jid, reason }, byCs ? 'CS memegang chat ini' : 'chat diserahkan ke CS');
+    recordActivity({ source: 'bot', action: `${byCs ? 'CS mengambil alih' : 'Diserahkan ke CS'}: ${whoIs(jid)}`, detail: reason });
+}
+
+export function handoverReasons(hours = 24, limit = 5) {
+    const since = `-${Math.min(24 * 14, Math.max(1, Number(hours) || 24))} hours`;
+    const rows = all(
+        `SELECT text AS reason, COUNT(DISTINCT session_key || '|' || jid) AS n FROM message_log
+         WHERE direction = 'handover' AND created_at >= datetime('now', ?) AND text NOT IN (?, ?)
+         GROUP BY text ORDER BY n DESC LIMIT ?`,
+        [since, ...CS_REASONS, limit],
+    );
+
+    return { total: rows.reduce((sum, row) => sum + row.n, 0), reasons: rows };
 }
 
 export function logMessage({ sessionKey, jid, direction, waMessageId = null, text = null, intent = null }) {

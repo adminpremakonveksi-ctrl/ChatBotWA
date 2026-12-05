@@ -37,7 +37,11 @@ export function markBoot({ flagFile = null, now = Date.now } = {}) {
     timer = setInterval(() => beat(now), HEARTBEAT_MS);
     timer.unref?.();
 
-    return { abrupt };
+    return {
+        abrupt,
+        lastAliveAt: aliveAt ? new Date(aliveAt).toISOString() : null,
+        downMinutes: aliveAt ? Math.max(0, Math.round((now() - aliveAt) / 60000)) : null,
+    };
 }
 
 export function markCleanStop() {

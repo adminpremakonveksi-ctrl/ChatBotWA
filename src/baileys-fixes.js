@@ -62,13 +62,40 @@ export function makePlaceholderCache(ttlMs = 60 * 60 * 1000, clock = () => Date.
     };
 }
 
+export function compactDecryptError(err) {
+    if (!err || typeof err !== 'object') return String(err ?? '');
+
+    return {
+        name: err.name,
+        message: String(err.message ?? '').slice(0, 300),
+        senderJid: err.senderJid,
+        e2eType: err.e2eType,
+        records: err.records,
+        sessionInfo: err.sessionInfo,
+    };
+}
+
+const FULL_ERROR_WINDOW_MS = 60 * 60000;
+const FULL_ERROR_KEPT = 500;
+
+export function errorForLog(err, seen = new Map(), now = Date.now()) {
+    if (!err || typeof err !== 'object') return String(err ?? '');
+    const key = [err.name, String(err.message ?? '').slice(0, 80), err.senderJid, err.e2eType].join('|');
+    const last = seen.get(key);
+    if (last !== undefined && now - last < FULL_ERROR_WINDOW_MS) return compactDecryptError(err);
+    seen.set(key, now);
+    if (seen.size > FULL_ERROR_KEPT) seen.delete(seen.keys().next().value);
+
+    return err;
+}
+
 export const HANDLED_BY_SESSION = /^(stream errored out|error in validating connection|dropping spoofed self-only protocolMessage)/;
 
-export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMessage = () => false) {
+export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMessage = () => false, seen = new Map()) {
     const pass = (level) => (first, second, ...rest) => {
         const message = typeof first === 'string' ? first : second;
         if (message === 'failed to decrypt message' && healMessage(first)) {
-            return log[level]({ ...first, quiet: true, recovery: 'automatic' }, second, ...rest);
+            return log[level]({ ...first, err: errorForLog(first.err, seen), quiet: true, recovery: 'automatic' }, second, ...rest);
         }
         const detail = first?.err?.message ?? first?.err ?? first?.trace ?? '';
         if (message === 'error in sending keep alive' || (/unexpected error in 'processing message'/.test(String(message)) && /connection closed|timed? ?out/i.test(String(detail)))) {
@@ -88,6 +115,6 @@ export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMe
         warn: pass('warn'),
         error: pass('error'),
         fatal: (...args) => log.fatal(...args),
-        child: (bindings, options) => sessionHandledLog(log.child(bindings, options), infoLog.child(bindings), recover, healMessage),
+        child: (bindings, options) => sessionHandledLog(log.child(bindings, options), infoLog.child(bindings), recover, healMessage, seen),
     };
 }

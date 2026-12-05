@@ -483,7 +483,12 @@ function Invoke-Service {
     try {
         while ($true) {
             if ((Test-Path $logFile) -and (Get-Item $logFile).Length -gt 20MB) {
-                Move-Item $logFile (Join-Path $logDir 'bot.old.log') -Force
+                $kept = @('bot.old.log', 'bot.old2.log', 'bot.old3.log')
+                for ($i = $kept.Count - 1; $i -ge 1; $i--) {
+                    $from = Join-Path $logDir $kept[$i - 1]
+                    if (Test-Path $from) { Move-Item $from (Join-Path $logDir $kept[$i]) -Force }
+                }
+                Move-Item $logFile (Join-Path $logDir $kept[0]) -Force
             }
 
             Add-Content -Path $logFile -Value "`r`n===== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') bot dinyalakan ====="

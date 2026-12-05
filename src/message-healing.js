@@ -72,6 +72,24 @@ export class MessageHealing {
         }
         this.running = false;
         this.working = null;
+        this.tally = {};
+    }
+
+    report() {
+        const failures = this.tally;
+        this.tally = {};
+        const status = this.status();
+
+        return {
+            gagalBaru: failures,
+            tertunda: status.pending,
+            tertuaMenit: status.oldestMinutes,
+            dipulihkan: status.recovered,
+            dilepas: status.lost,
+            sesiHpRusak: status.ownSessionBroken,
+            perluScanUlang: status.needsRelink,
+            pembaruanSesiHp: this.state.sessionRefreshes ?? 0,
+        };
     }
 
     failed(detail) {
@@ -93,8 +111,12 @@ export class MessageHealing {
                     sender: typeof detail.err?.senderJid === 'string' ? detail.err.senderJid : undefined,
                     e2eType: typeof detail.err?.e2eType === 'string' ? detail.err.e2eType : undefined,
                     records: detail.err?.records && typeof detail.err.records === 'object' ? { ...detail.err.records } : undefined,
+                    sessions: detail.err?.sessionInfo && typeof detail.err.sessionInfo === 'object' ? JSON.parse(JSON.stringify(detail.err.sessionInfo)) : undefined,
                 },
             });
+            const added = this.state.pending[this.state.pending.length - 1];
+            const label = `${this.kind(added) ?? 'pelanggan'}:${deviceOfJid(added.error.sender) ?? '?'}`;
+            this.tally[label] = (this.tally[label] ?? 0) + 1;
             this.save();
         } else if (deviceOfJid(detail.err?.senderJid) !== null && existing.error.sender !== detail.err.senderJid) {
             existing.error.sender = detail.err.senderJid;
@@ -377,6 +399,7 @@ export class MessageHealing {
             this.save();
             await withDeadline(() => socket.assertSessions([jid], true), RECOVERY_OPERATION_MS, 'linked device session recovery');
             if (!current()) return;
+            this.log.info({ jid }, 'sesi enkripsi dengan perangkat tertaut diperbarui otomatis');
             for (const p of this.state.pending.filter((p) => p.error.sender === jid)) p.lastRequest = null;
             this.save();
         }

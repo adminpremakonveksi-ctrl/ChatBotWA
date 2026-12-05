@@ -13,7 +13,12 @@ import { createProduct, deleteProduct, listProducts, productKeywords, productNam
 import { listTemplates, render, resetTemplate, updateTemplate } from './bot/replies.js';
 import { describeHours, holidayOn, isBotActive, localClock, nextChange } from './bot/schedule.js';
 import { resetSimulation, simulate } from './bot/simulator.js';
-import { analytics, listConversations, loadConversation, markHandover, messagesOf, resetConversation, stats } from './bot/store.js';
+import { analytics, handoverReasons, listConversations, loadConversation, markHandover, messagesOf, resetConversation, stats } from './bot/store.js';
+import { handoverShort, handoverText } from './bot/handover-reasons.js';
+
+const handoverFields = (row) => (row.step === 'handed_over'
+    ? { handover_text: handoverText(row.handover_reason, row.handed_over_at), handover_short: handoverShort(row.handover_reason) }
+    : { handover_text: '', handover_short: '' });
 import { config, root } from './config.js';
 import { db, describeDatabase, getSetting, now, run } from './db.js';
 import { logger } from './logger.js';
@@ -31,6 +36,7 @@ import { guideOf } from './errors.js';
 import { listHealed } from './heal-log.js';
 import { noteRelink, relinkSummary } from './relink-log.js';
 import { abruptSummary, markBoot, markCleanStop } from './run-state.js';
+import { bootFacts } from './boot-log.js';
 import { execFile } from 'node:child_process';
 import { backup, buildRecap, listBackups, restoreContent, sendTestRecap, startMaintenance } from './maintenance.js';
 import { startUpdateCheck, updateStatus } from './update-check.js';
@@ -181,6 +187,8 @@ app.get('/info', wrap(async (req, res) => {
         mediaMissing: media.checklist().filter((item) => !item.ok).length,
         relink: relinkSummary(),
         abrupt: abruptSummary(),
+        handovers: handoverReasons(24, 4).reasons.map((row) => ({ n: row.n, text: handoverText(row.reason) })),
+        lastIncomingAt: getSetting('incoming:last_at') ?? null,
         runtime: {
             node: process.version,
             os: `${os.type()} ${os.release()} (${os.arch()})`,
@@ -314,7 +322,11 @@ app.get('/conversations', wrap(async (req, res) => {
     const since = new Date(Date.now() - hours * 3600000).toISOString().slice(0, 19).replace('T', ' ');
 
     res.json({
-        conversations: listConversations(since).map((row) => ({ ...row, product_name: row.product ? productName(row.product) : null })),
+        conversations: listConversations(since).map((row) => ({
+            ...row,
+            product_name: row.product ? productName(row.product) : null,
+            ...handoverFields(row),
+        })),
     });
 }));
 
@@ -323,7 +335,11 @@ app.get('/conversations/:session/:jid', wrap(async (req, res) => {
 
     const conversation = loadConversation(session, jid);
 
-    res.json({ conversation, messages: messagesOf(session, jid), brief: handoverBrief(conversation) });
+    res.json({
+        conversation: { ...conversation, ...handoverFields(conversation) },
+        messages: messagesOf(session, jid),
+        brief: handoverBrief(conversation),
+    });
 }));
 
 app.post('/conversations/:session/:jid/reset', wrap(async (req, res) => {
@@ -684,7 +700,10 @@ async function main() {
     describeDatabase();
     loadSettings();
     loadAiSettings();
-    markBoot({ flagFile: path.join(path.dirname(config.dbPath), 'berhenti-baik.flag') });
+    const boot = markBoot({ flagFile: path.join(path.dirname(config.dbPath), 'berhenti-baik.flag') });
+    const facts = bootFacts({ boot, version: installedVersion() ?? packageVersion, folder: root, database: config.dbPath });
+    logger.info(facts.environment, 'lingkungan bot');
+    if (facts.abrupt) logger.info(facts.abrupt, 'bot berhenti tanpa ditutup rapi');
     const released = releaseAutoHandovers();
     if (released.length) logger.info({ chat: released.length }, 'chat dikembalikan ke bot: yang dikira CS ternyata pesan otomatis');
 
