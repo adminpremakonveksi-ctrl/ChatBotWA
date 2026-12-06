@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { root } from './config.js';
+import { config, root } from './config.js';
 import { logger } from './logger.js';
 
 
@@ -8,7 +8,7 @@ const FIRST_CHECK_MS = 60 * 1000;
 const EVERY_MS = 6 * 60 * 60 * 1000;
 const TIMEOUT_MS = 15 * 1000;
 
-const state = { available: false, latest: null, installed: null, checkedAt: null, error: null };
+const state = { available: false, latest: null, latestSha: null, installed: null, checkedAt: null, error: null };
 let warnedFor = null;
 
 export const readRepo = (text) => {
@@ -45,13 +45,16 @@ export async function checkUpdate({ dir = root, fetchImpl = fetch } = {}) {
         if (!sha) throw new Error('GitHub tidak memberi nomor versi');
 
         state.latest = sha.slice(0, 7);
+        state.latestSha = sha;
         state.available = sha !== installed;
         state.error = null;
         if (state.available && warnedFor !== sha) {
             warnedFor = sha;
             logger.warn(
                 { installed: state.installed, latest: state.latest },
-                'Bot ini belum versi terbaru: ada versi baru di GitHub. Klik "Mulai ChatBot Prema" (pembaruan dipasang otomatis).',
+                config.update.auto
+                    ? 'Bot ini belum versi terbaru: ada versi baru di GitHub. Bot memasangnya sendiri saat sedang sepi.'
+                    : 'Bot ini belum versi terbaru: ada versi baru di GitHub. Klik "Mulai ChatBot Prema" untuk memasangnya.',
             );
         }
     } catch (error) {

@@ -79,6 +79,10 @@ export const config = {
         alerts: true,
     },
 
+    update: {
+        auto: true,
+    },
+
     ollama: {
         apiKey: text('OLLAMA_API_KEY'),
         host: 'https://ollama.com',

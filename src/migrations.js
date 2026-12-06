@@ -671,6 +671,13 @@ CREATE TABLE IF NOT EXISTS ai_scenarios (
             }
         },
     },
+    {
+        id: '031_conversation_introduced_at',
+        up(db) {
+            if (!hasColumn(db, 'conversations', 'introduced_at')) db.exec('ALTER TABLE conversations ADD COLUMN introduced_at TEXT');
+            db.exec(`UPDATE conversations SET introduced_at = COALESCE(last_message_at, created_at, datetime('now')) WHERE step <> 'new' AND introduced_at IS NULL`);
+        },
+    },
 ];
 
 export function addAwayMessage(db) {

@@ -404,7 +404,7 @@ details.tbl summary { cursor:pointer; color:var(--ink-3); font-size:12px; margin
 .loglist { display:flex; flex-direction:column; font-size:13px }
 .loglist .day { margin:10px 0 4px; font-size:12px; color:var(--ink-3); font-weight:600 }
 .logrow { display:grid; grid-template-columns:72px 150px 1fr; gap:10px; padding:6px 8px; border-left:3px solid transparent; border-bottom:1px solid var(--line-2) }
-.logrow.dashboard { border-left-color:var(--accent) } .logrow.bot { border-left-color:var(--good) }
+.logrow.dashboard { border-left-color:var(--accent) } .logrow.bot { border-left-color:var(--good) } .logrow.pembaruan { border-left-color:var(--warn) }
 .logrow .t { color:var(--ink-3); font-variant-numeric:tabular-nums } .logrow .who { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
 .logrow .what { overflow-wrap:anywhere }
 @media (max-width:700px) { .logrow { grid-template-columns:60px 1fr } .logrow .what { grid-column:1 / -1 } }
@@ -622,6 +622,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           </div>
           <div class="timeline"><svg id="timeline" viewBox="0 0 1000 30" preserveAspectRatio="none" role="img" aria-label="Jam aktif bot hari ini"></svg>
             <div class="ticks"><span style="left:0">00.00</span><span style="left:25%">06.00</span><span style="left:50%">12.00</span><span style="left:75%">18.00</span><span style="left:100%">24.00</span></div></div>
+          <p class="hint" id="updateLine" style="margin:10px 0 0"></p>
         </div>
         <div class="card" id="startCard">
           <div class="row"><h3 style="flex:1">Siap mulai</h3><span class="small muted" id="startWhen"></span><button class="btn sm" type="button" id="startRecheck">Cek ulang</button></div>
@@ -689,7 +690,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
         <div class="card">
           <div class="row" style="gap:8px;flex-wrap:wrap">
             <div class="row" id="logTabs" style="gap:6px"><button class="chip on" data-tab="aktivitas">Aktivitas</button><button class="chip" data-tab="teknis">Log teknis</button></div>
-            <div class="row" id="logFilters" style="gap:6px;flex:1"><button class="chip on" data-src="">Semua</button><button class="chip" data-src="dashboard">🖥️ Dashboard</button><button class="chip" data-src="bot">🤖 Bot</button></div>
+            <div class="row" id="logFilters" style="gap:6px;flex:1"><button class="chip on" data-src="">Semua</button><button class="chip" data-src="dashboard">🖥️ Dashboard</button><button class="chip" data-src="bot">🤖 Bot</button><button class="chip" data-src="pembaruan">⬆️ Pembaruan</button></div>
             <input class="f" id="logSearch" placeholder="Cari…" style="width:180px">
           </div>
           <div id="logBody" style="margin-top:12px"></div>
@@ -919,6 +920,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
             <label>Kunci Ollama<small>Kode rahasia dari Ollama supaya Mawar bisa menjawab.</small></label>
             <div style="padding-top:8px">Diatur di halaman <a href="#ai" data-goto="ai">Atur AI</a>.</div>
           </div>
+          <label class="lb lb-check"><input type="checkbox" name="autoUpdate"><span>Pasang pembaruan otomatis<small>Versi baru dipasang sendiri saat bot sedang sepi, jadi perbaikan sampai tanpa menekan tombol. Bot berhenti sekitar satu sampai dua menit, lalu menyala lagi. Kalau versi baru tidak jalan, bot kembali ke versi lama dengan sendirinya.</small></span></label>
         </form>
 
         <form class="card" id="recapForm">
@@ -1318,6 +1320,16 @@ async function loadIssues() {
     ? `<div class="issue-wrap"><table class="issue-table"><thead><tr><th>Jam</th><th>Kode</th><th>Masalah</th><th>Solusinya</th></tr></thead><tbody>${r.groups.map((g) => `<tr class="${esc(g.level)}"><td data-label="Jam"><b>${clock(g.lastAt)}</b>${g.count > 1 ? `<div class="muted small">${num(g.count)} kali sejak ${clock(g.firstAt)}</div>` : ''}</td><td data-label="Kode"><code>${esc(g.code)}</code></td><td data-label="Masalah"><span class="pill ${g.level === 'tindak' ? 'bad' : g.level === 'info' ? 'quiet' : 'warn'}">${g.level === 'tindak' ? 'Perlu tindakan' : g.level === 'info' ? 'Catatan' : 'Cek'}</span><div>${g.known ? (g.title ? `<b>${esc(g.title)}</b><br>` : '') + esc(g.meaning) : 'Kesalahan belum dikenali: ' + esc(g.message)}</div></td><td data-label="Solusinya" class="small">${g.todo ? steps(g.todo) : '<span class="muted">Tidak perlu apa-apa.</span>'}</td></tr>`).join('')}</tbody></table></div>${r.more ? `<p class="small muted" style="margin-top:8px">Dan ${r.more} masalah lain. Lihat halaman Log.</p>` : ''}`
     : '<span class="pill good"><span class="dot"></span>Tidak ada masalah dalam 24 jam terakhir</span>';
 }
+function renderUpdateLine(i) {
+  const up = i.update || {};
+  const last = i.lastUpdateResult;
+  const parts = [`terpasang ${esc(i.commit || up.installed || '?')}`];
+  if (up.latest) parts.push(up.available ? `terbaru ${esc(up.latest)}` : 'sudah versi terbaru');
+  else parts.push(up.error ? 'versi terbaru belum bisa dicek' : 'versi terbaru belum dicek');
+  parts.push(i.autoUpdate ? 'pembaruan otomatis nyala' : 'pembaruan otomatis mati');
+  if (last) parts.push(last.ok ? `pembaruan ${esc(last.sha)} berhasil ${esc(whenText(last.time))}` : `pembaruan ${esc(last.sha)} gagal, kembali ke versi lama ${esc(whenText(last.time))}`);
+  $('#updateLine').innerHTML = 'Versi: ' + parts.join(' · ');
+}
 async function loadRingkasan() {
   loadStartChecks(false).catch(() => {});
   loadIssues().catch(() => {});
@@ -1333,6 +1345,7 @@ async function loadRingkasan() {
     : `Jam kerja: CS ${info.csName} yang menangani. ${info.botName} mulai lagi ${info.nextChange ? 'dalam ' + countdown(info.nextChange) : ''}.`;
   $('#heroBadge').style.background = main?.connected ? 'var(--good)' : 'var(--warn)';
   if (info.forceMode) $('#heroText').textContent += ` (BOT_FORCE=${info.forceMode})`;
+  renderUpdateLine(info);
 
   const today = a.daily[a.daily.length - 1];
   const rate = a.recognisedRate;
@@ -1397,14 +1410,14 @@ async function loadRingkasan() {
   $('#readyBar').style.width = (done / checks.length * 100) + '%';
   $('#readyList').innerHTML = checks.map(([ok, t, d]) => `<div class="check"><span class="mark ${ok ? 'ok' : 'no'}">${ok ? '✓' : '!'}</span><div><div>${t}</div><div class="small muted">${d}</div></div></div>`).join('');
 }
-const relinkWhen = (iso) => iso ? utc(iso).toLocaleString('id-ID', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' }) : '';
+const whenText = (iso) => iso ? utc(iso).toLocaleString('id-ID', { day:'numeric', month:'short', hour:'2-digit', minute:'2-digit' }) : '';
 function renderCrash(a) {
   const box = $('#crashNote');
   const show = Boolean(a) && a.count >= 1;
   box.classList.toggle('hidden', !show);
   if (!show) return;
   const down = a.lastDownMinutes == null ? '' : ', tidak hidup sekitar ' + esc(String(a.lastDownMinutes)) + ' menit';
-  box.innerHTML = '<b>Bot berhenti tanpa ditutup rapi ' + esc(String(a.count)) + ' kali dalam ' + esc(String(a.days)) + ' hari (terakhir ' + esc(relinkWhen(a.lastAt)) + down + ')</b><span>Penyebab yang mungkin: listrik atau tombol power dicabut, komputer dimatikan paksa, atau bot macet. Matikan komputer lewat tombol "Matikan komputer dengan aman" di Pengaturan supaya data WhatsApp tersimpan rapi.</span>';
+  box.innerHTML = '<b>Bot berhenti tanpa ditutup rapi ' + esc(String(a.count)) + ' kali dalam ' + esc(String(a.days)) + ' hari (terakhir ' + esc(whenText(a.lastAt)) + down + ')</b><span>Penyebab yang mungkin: listrik atau tombol power dicabut, komputer dimatikan paksa, atau bot macet. Matikan komputer lewat tombol "Matikan komputer dengan aman" di Pengaturan supaya data WhatsApp tersimpan rapi.</span>';
 }
 function sysOverlay(title, text) {
   sysBusy = true;
@@ -1434,7 +1447,7 @@ $('#shutdownPc').onclick = async () => {
 function renderHandovers(i) {
   const box = $('#handoverNote');
   const list = i.handovers ?? [];
-  const last = i.lastIncomingAt ? relinkWhen(i.lastIncomingAt) : null;
+  const last = i.lastIncomingAt ? whenText(i.lastIncomingAt) : null;
   box.classList.toggle('hidden', !list.length && !last);
   if (!list.length && !last) return;
   const total = list.reduce((sum, row) => sum + row.n, 0);
@@ -1447,7 +1460,7 @@ function renderRelink(r) {
   const show = Boolean(r) && (r.paired >= 2 || r.released >= 1);
   box.classList.toggle('hidden', !show);
   if (!show) return;
-  box.innerHTML = '<b>Nomor sudah ditautkan ulang ' + esc(String(r.paired)) + ' kali dalam ' + esc(String(r.days)) + ' hari' + (r.lastPairedAt ? ' (terakhir ' + esc(relinkWhen(r.lastPairedAt)) + ')' : '') + '</b><span>Setiap kali ditautkan ulang, bot menjadi perangkat baru dan bisa memicu galat WhatsApp sendiri. Kalau muncul galat, tekan "Salin teks" dan kirim ke developer dulu; jangan menautkan ulang.</span>';
+  box.innerHTML = '<b>Nomor sudah ditautkan ulang ' + esc(String(r.paired)) + ' kali dalam ' + esc(String(r.days)) + ' hari' + (r.lastPairedAt ? ' (terakhir ' + esc(whenText(r.lastPairedAt)) + ')' : '') + '</b><span>Setiap kali ditautkan ulang, bot menjadi perangkat baru dan bisa memicu galat WhatsApp sendiri. Kalau muncul galat, tekan "Salin teks" dan kirim ke developer dulu; jangan menautkan ulang.</span>';
 }
 async function rescan(k) {
   const times = info?.relink?.paired ?? 0;
@@ -2232,7 +2245,8 @@ async function upload(slot, files) {
 }
 
 let logTab = 'aktivitas', logSource = '';
-const LOG_ICON = { dashboard: '🖥️', bot: '🤖' };
+const LOG_ICON = { dashboard: '🖥️', bot: '🤖', pembaruan: '⬆️' };
+const logWho = (e) => e.source === 'dashboard' ? esc(e.page || 'Dashboard') : e.source === 'pembaruan' ? 'Pembaruan' : 'Bot';
 async function loadLog() {
   const [s, sessions] = await Promise.all([api('/info'), api('/sessions')]);
   const main = sessions.sessions?.[0];
@@ -2257,7 +2271,7 @@ async function loadLog() {
       const d = utc(e.at); const day = d.toDateString();
       const sep = day !== lastDay ? `<div class="day">${esc(fmtDay(d))}</div>` : ''; lastDay = day;
       return sep + `<div class="logrow ${esc(e.source)}"><span class="t">${d.toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit', second:'2-digit' })}</span>
-        <span class="who">${LOG_ICON[e.source] || '•'} ${e.source === 'dashboard' ? esc(e.page || 'Dashboard') : 'Bot'}</span>
+        <span class="who">${LOG_ICON[e.source] || '•'} ${logWho(e)}</span>
         <span class="what">${esc(e.action)}${e.detail ? `<span class="muted"> · ${esc(e.detail)}</span>` : ''}</span></div>`;
     }).join('') + '</div>' : '<div class="empty">Belum ada aktivitas.</div>';
   } else {
@@ -2552,6 +2566,7 @@ async function loadPengaturan() {
     const set = (form, name, v) => { const el = $(`${form} [name=${name}]`); if (el) el.value = v ?? ''; };
     for (const n of ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'detailWaitDays']) set('#settingsForm', n, values[n]);
     set('#settingsForm', 'holidays', (values.holidays || []).map((h) => `${h.from}${h.to !== h.from ? ' - ' + h.to : ''}${h.label ? ' ' + h.label : ''}`).join('\n'));
+    $('#settingsForm [name=autoUpdate]').checked = values.autoUpdate !== false;
     set('#recapForm', 'recapTo', (values.recapTo || []).map((n) => '0' + n.slice(2)).join(', '));
     set('#recapForm', 'recapAt', values.recapAt);
     $('#recapForm [name=alertsOn]').checked = values.alertsOn !== false;
@@ -2588,7 +2603,7 @@ async function saveForm(form, fields) {
   catch (err) { toast('Belum tersimpan: ' + err.message); }
   finally { btn.disabled = false; }
 }
-$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'detailWaitDays', 'holidays']); };
+$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'detailWaitDays', 'holidays', 'autoUpdate']); };
 $('#recapForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['recapTo', 'recapAt', 'alertsOn']); };
 $('#backupForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['backupDir']); };
 $('#autoForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['autoMessages']); };

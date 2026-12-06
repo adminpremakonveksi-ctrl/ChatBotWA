@@ -10,7 +10,7 @@ const media = { has: () => false };
 
 test('defaults are the client spec, word for word', () => {
     assert.match(replies.greetKnown('Budi'), /^Halo Kak Budi, terima kasih sudah menghubungi Prema Konveksi\. Sembari menunggu CS Anggun online, izinkan saya Mawar selaku AI Agent/);
-    assert.equal(listTemplates().filter((t) => t.changed).length, 0);
+    assert.equal(listTemplates().filter((t) => t.changed && t.key !== 'footer').length, 0, 'the suite switches the footer off in test/setup.js; every other text is the shipped default');
     assert.equal(Object.keys(TEMPLATES).length, listTemplates().length);
 });
 

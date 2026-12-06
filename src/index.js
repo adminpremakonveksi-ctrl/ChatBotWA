@@ -40,6 +40,7 @@ import { bootFacts } from './boot-log.js';
 import { execFile } from 'node:child_process';
 import { backup, buildRecap, listBackups, restoreContent, sendTestRecap, startMaintenance } from './maintenance.js';
 import { startUpdateCheck, updateStatus } from './update-check.js';
+import { beginUpdate, lastUpdateResult, reportUpdateResult, startAutoUpdate } from './auto-update.js';
 import { startupChecks } from './startup-check.js';
 import { manager } from './manager.js';
 import { backupSuggestions, currentSettings, loadSettings, updateSettings } from './settings.js';
@@ -158,6 +159,8 @@ app.get('/info', wrap(async (req, res) => {
         version: packageVersion,
         commit: installedVersion(),
         update: updateStatus(),
+        autoUpdate: config.update.auto,
+        lastUpdateResult: lastUpdateResult(),
         botName: config.bot.botName,
         csName: config.bot.csName,
         schedule: describeHours(config.bot.activeFrom, config.bot.activeUntil),
@@ -694,6 +697,17 @@ export const systemActions = {
     close: closeBot,
     exit: (code) => process.exit(code),
     shutdownPc: (done) => execFile('shutdown.exe', ['/s', '/t', String(SHUTDOWN_SECONDS), '/c', 'ChatBot Prema mematikan komputer dengan aman'], { windowsHide: true }, done),
+    autoUpdate: async ({ start, waitMs, dir } = {}) => {
+        if (systemActions.platform !== 'win32') return { started: false, skip: true, reason: 'pembaruan otomatis hanya berjalan di Windows' };
+
+        const begun = await beginUpdate({ dir, launcherPath: path.join(root, 'scripts', 'launcher.ps1'), start, timeoutMs: waitMs });
+        if (!begun.started) return begun;
+
+        await systemActions.close();
+        systemActions.exit(0);
+
+        return begun;
+    },
 };
 
 async function main() {
@@ -706,6 +720,7 @@ async function main() {
     if (facts.abrupt) logger.info(facts.abrupt, 'bot berhenti tanpa ditutup rapi');
     const released = releaseAutoHandovers();
     if (released.length) logger.info({ chat: released.length }, 'chat dikembalikan ke bot: yang dikira CS ternyata pesan otomatis');
+    reportUpdateResult();
 
     logger.info(
         {
@@ -736,6 +751,7 @@ async function main() {
     startAlerts({ manager, bot });
     startAiRecovery();
     startUpdateCheck();
+    startAutoUpdate({ manager, bot, actions: systemActions, clock: Date.now });
 
     const missing = media.checklist().filter((item) => !item.ok);
     if (missing.length) {

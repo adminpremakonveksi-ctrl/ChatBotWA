@@ -11,7 +11,7 @@ import { cancelIncoming } from '../inbox.js';
 
 const local = () => `${utcOffsetMinutes() >= 0 ? '+' : ''}${utcOffsetMinutes()} minutes`;
 
-const COLUMNS = ['step', 'name', 'origin', 'product', 'return_step', 'handed_over_at', 'handover_reason', 'last_message_at', 'quantity', 'details', 'detail_index', 'misses', 'notes', 'offered_cs', 'order_info'];
+const COLUMNS = ['step', 'name', 'origin', 'product', 'return_step', 'handed_over_at', 'handover_reason', 'last_message_at', 'quantity', 'details', 'detail_index', 'misses', 'notes', 'offered_cs', 'order_info', 'introduced_at'];
 
 const log = logger.child({ part: 'bot' });
 
@@ -27,11 +27,11 @@ export function loadConversation(sessionKey, jid, at = new Date()) {
     const row = get('SELECT * FROM conversations WHERE session_key = ? AND jid = ?', [sessionKey, jid]);
 
     if (!row) {
-        return { step: 'new', name: null, origin: null, product: null, return_step: null, quantity: null, details: null, detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null };
+        return { step: 'new', name: null, origin: null, product: null, return_step: null, quantity: null, details: null, detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null, introduced_at: null };
     }
 
     if (row.step === 'handed_over' && returnsToBot(row.handover_reason) && minutesSince(row.handed_over_at, at) >= returnMinutes()) {
-        return { ...row, step: resumeStep(row), handed_over_at: null, handover_reason: null, misses: 0 };
+        return { ...row, step: resumeStep(row), handed_over_at: null, handover_reason: null, misses: 0, introduced_at: null };
     }
 
     const expired =
@@ -42,7 +42,7 @@ export function loadConversation(sessionKey, jid, at = new Date()) {
               : row.step !== 'new' && hoursSince(row.last_message_at, at) >= config.bot.resetHours;
 
     if (expired) {
-        return { ...row, step: 'new', product: null, return_step: null, handed_over_at: null, handover_reason: null, quantity: null, details: null, detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null };
+        return { ...row, step: 'new', product: null, return_step: null, handed_over_at: null, handover_reason: null, quantity: null, details: null, detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null, introduced_at: null };
     }
 
     return row;
@@ -67,7 +67,7 @@ export function resetConversation(sessionKey, jid) {
     cancelIncoming(sessionKey, jid);
     run(
         `UPDATE conversations SET step = 'new', product = NULL, return_step = NULL, handed_over_at = NULL, handover_reason = NULL,
-         quantity = NULL, details = NULL, detail_index = NULL, misses = 0, notes = NULL, offered_cs = 0, order_info = NULL
+         quantity = NULL, details = NULL, detail_index = NULL, misses = 0, notes = NULL, offered_cs = 0, order_info = NULL, introduced_at = NULL
          WHERE session_key = ? AND jid = ?`,
         [sessionKey, jid],
     );
@@ -94,7 +94,7 @@ export function releaseUnreadableHandovers(at = new Date()) {
 
     for (const row of held) {
         run(
-            `UPDATE conversations SET step = ?, handed_over_at = NULL, handover_reason = NULL, misses = 0
+            `UPDATE conversations SET step = ?, handed_over_at = NULL, handover_reason = NULL, misses = 0, introduced_at = NULL
              WHERE session_key = ? AND jid = ? AND step = 'handed_over' AND handover_reason = ?`,
             [resumeStep(row), row.session_key, row.jid, UNREADABLE_OWN],
         );

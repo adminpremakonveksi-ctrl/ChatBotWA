@@ -13,6 +13,7 @@ export const GAP_MS = 10 * 60000;
 const MAX_ITEMS = 3;
 const SENT_KEY = 'alert:sent';
 const SEEN_KEY = 'alert:connected_at';
+export const UPDATE_NOTICE_KEY = 'update:notice_pending';
 
 const state = { cursor: 0 };
 
@@ -60,6 +61,34 @@ export function gapText(from, to) {
     return `ℹ️ ${config.bot.botName} sempat tidak tersambung ke WhatsApp sekitar ${length(to - from)} (${clock(new Date(from))} sampai ${clock(new Date(to))}). Pelanggan yang menulis di jam itu belum dibalas bot. Cek chat masuk pada jam tersebut di WhatsApp Business. Sekarang bot sudah tersambung lagi.`;
 }
 
+export function updateNoticeText(result) {
+    const sha = String(result?.sha ?? '').slice(0, 7);
+    const from = String(result?.from ?? '').slice(0, 7);
+
+    if (result?.ok === false) {
+        return `Pembaruan otomatis ke versi ${sha} gagal, jadi bot kembali ke versi sebelumnya${from ? ` (${from})` : ''}. Tidak perlu apa-apa; bot tetap berjalan.`;
+    }
+
+    return `Bot diperbarui otomatis ke versi ${sha}.`;
+}
+
+export function queueUpdateNotice(result) {
+    setSetting(UPDATE_NOTICE_KEY, JSON.stringify({
+        sha: result?.sha ?? null,
+        from: result?.from ?? null,
+        ok: result?.ok !== false,
+        at: result?.at ?? new Date().toISOString(),
+    }));
+}
+
+const pendingUpdateNotice = () => {
+    try {
+        return JSON.parse(getSetting(UPDATE_NOTICE_KEY) || 'null');
+    } catch {
+        return null;
+    }
+};
+
 async function deliver({ session, bot }, text, tag) {
     for (const number of config.recap.to) {
         const id = `3EB0${createHash('sha256').update(`${session.key}|${tag}|${number}|${text}`).digest('hex').slice(0, 28).toUpperCase()}`;
@@ -87,16 +116,30 @@ export async function checkAlerts({ manager, bot }, at = Date.now()) {
     }
     setSetting(SEEN_KEY, String(at));
 
+    const notice = pendingUpdateNotice();
+    const noticeDelivery = notice
+        ? deliver({ session, bot }, updateNoticeText(notice), `pembaruan-${notice.at}`).then(() => {
+            setSetting(UPDATE_NOTICE_KEY, '');
+            sent.push('pembaruan');
+        }).catch((error) => {
+            log.info({ err: error.message }, 'pemberitahuan pembaruan belum terkirim, dicoba lagi');
+        })
+        : Promise.resolve();
+
     const remembered = readSent();
     const entries = errorsSince(state.cursor);
     const items = actionAlerts(entries, remembered, at);
+    const alertsDelivery = items.length
+        ? deliver({ session, bot }, actionText(items), `act-${at}`).then(() => {
+            for (const item of items) remembered[item.key] = at;
+            setSetting(SENT_KEY, JSON.stringify(remembered));
+            sent.push(...items.map((item) => item.meaning));
+        })
+        : Promise.resolve();
 
-    if (items.length) {
-        await deliver({ session, bot }, actionText(items), `act-${at}`);
-        for (const item of items) remembered[item.key] = at;
-        setSetting(SENT_KEY, JSON.stringify(remembered));
-        sent.push(...items.map((item) => item.meaning));
-    }
+    const results = await Promise.allSettled([noticeDelivery, alertsDelivery]);
+    const failure = results.find((result) => result.status === 'rejected');
+    if (failure) throw failure.reason;
 
     state.cursor = latestErrorId();
 

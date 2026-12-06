@@ -193,6 +193,13 @@ export class Bot {
         return Boolean(id) && this.store.isBotMessage(id);
     }
 
+    isBusy() {
+        if (this.buffers.size || this.deliveries.size || this.claimedIncoming.size) return true;
+
+        return db.prepare('SELECT "key" FROM wa_sessions').all()
+            .some((row) => pendingDeliveries(row.key).length > 0 || incomingRows(row.key).length > 0);
+    }
+
     async #sendNote(sessionKey, transport, jid, text) {
         const id = transport.newMessageId();
         this.store.logMessage({ sessionKey, jid, direction: 'out', waMessageId: id, text });
@@ -408,7 +415,8 @@ export class Bot {
                 intent: classified.intent,
             });
 
-            enqueueDelivery(sessionKey, jid, classified.selfTest ? { ...action, selfTest: true } : action, id, classified.intent, false);
+            const deliverable = action.type === 'text' ? { ...action, text: replies.withFooter(action.text) } : action;
+            enqueueDelivery(sessionKey, jid, classified.selfTest ? { ...deliverable, selfTest: true } : deliverable, id, classified.intent, false);
         }
 
         if (suppressed && !sentCount && !handover) {
@@ -419,7 +427,7 @@ export class Bot {
             if (notice) {
                 const id = transport.newMessageId();
                 this.store.logMessage({ sessionKey, jid, direction: 'out', waMessageId: id, text: notice });
-                enqueueDelivery(sessionKey, jid, { type: 'text', text: notice }, id, classified.intent);
+                enqueueDelivery(sessionKey, jid, { type: 'text', text: replies.withFooter(notice) }, id, classified.intent);
             }
         }
 

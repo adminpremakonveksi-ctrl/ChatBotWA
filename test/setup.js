@@ -24,6 +24,7 @@ Object.assign(process.env, {
 });
 
 const { run } = await import('../src/db.js');
+run(`INSERT INTO settings ("key", value) VALUES ('reply:footer', '') ON CONFLICT("key") DO UPDATE SET value = excluded.value`);
 const { forgetProducts } = await import('../src/bot/products.js');
 run(`UPDATE products SET questions = '[]'`);
 forgetProducts();

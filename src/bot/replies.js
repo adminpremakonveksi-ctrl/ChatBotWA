@@ -19,7 +19,7 @@ export const TEMPLATES = {
         vars: [],
         optional: true,
         text:
-            'Halo kak 👋! Saya {bot}, Narahubung Prema Konveksi. Sebelumnya ini dengan kak *siapa* dan *darimana* ya?\n\n' +
+            'Halo kak 👋! Saya {bot}, chatbot AI Prema Konveksi. Sebelumnya ini dengan kak *siapa* dan *darimana* ya?\n\n' +
             'Rencana mau pesan/tanya-tanya produk apa nih?\n' +
             '- Kaos Sablon/Polo\n- Kemeja PDH/PDL\n- Rompi\n- Jaket\n- Jersey\n- Lanyard & ID Card\n- Jas Almamater\n- Produk lainnya\n\n' +
             '-------\n\n*no call, text only*\n\n' +
@@ -40,6 +40,30 @@ export const TEMPLATES = {
         when: 'Pelanggan menjawab sapaan [2] dengan nama dan asalnya.',
         vars: ['nama'],
         text: 'Siap Kak {nama}, salam kenal ya. Kak {nama} mau informasi tentang produk apa nih? Kami siap bantu 😉',
+    },
+    introBot: {
+        group: 'Sapaan',
+        label: 'Perkenalan sebagai chatbot AI',
+        when: 'Dikirim lebih dulu sebelum jawaban pertama bot, kalau sapaan pembuka belum menyebut bahwa ini chatbot AI, atau kalau pelanggan sudah disapa pesan otomatis WhatsApp Business. Kosongkan untuk mematikan.',
+        vars: [],
+        optional: true,
+        text: 'Halo kak 👋 Saya {bot}, chatbot AI Prema Konveksi. Saya bantu jawab dulu sambil menunggu CS {cs} online 😊',
+    },
+    reintroBot: {
+        group: 'Sapaan',
+        label: 'Perkenalan lagi setelah CS atau jeda',
+        when: 'Bot kembali menjawab di chat yang tadi dipegang CS atau tertahan, supaya pelanggan tahu ini chatbot AI lagi. Kosongkan untuk mematikan.',
+        vars: [],
+        optional: true,
+        text: 'Halo kak, ini {bot}, chatbot AI Prema Konveksi. {bot} lanjut bantu ya kak 😊',
+    },
+    footer: {
+        group: 'Sapaan',
+        label: 'Footer di setiap pesan bot',
+        when: 'Ditambahkan di bawah setiap pesan teks bot ke pelanggan, supaya pelanggan tahu pesan itu dari chatbot. Tidak dipasang di file (katalog, size chart) dan pesan untuk pemilik. Kosongkan untuk mematikan.',
+        vars: [],
+        optional: true,
+        text: '_Dikirim oleh {bot}, chatbot Prema_',
     },
     introAgain: {
         group: 'Sapaan',
@@ -352,7 +376,29 @@ export function productListText() {
     return names.length > 1 ? `${names.slice(0, -1).join(', ')} dan ${names.at(-1)}` : names[0] ?? 'berbagai produk konveksi';
 }
 
+export const mentionsAi = (text) => /\b(?:chatbot|ai)\b/i.test(String(text ?? ''));
+
+export function withIdentity(greeting) {
+    const text = String(greeting ?? '');
+    if (!text || mentionsAi(text)) return text;
+    const intro = render('introBot');
+
+    return intro ? `${intro}\n\n${text}` : text;
+}
+
+export function withFooter(text) {
+    const body = String(text ?? '');
+    const footer = render('footer');
+    if (!footer || !body.trim() || body.trimEnd().endsWith(footer.trim())) return body;
+
+    return `${body.trimEnd()}\n\n${footer}`;
+}
+
 export const replies = {
+    introBot: () => render('introBot'),
+    reintroBot: () => render('reintroBot'),
+    withIdentity,
+    withFooter,
     greetKnown: (nama) => render('greetKnown', { nama }),
     greetUnknown: () => render('welcome') ?? render('greetUnknown'),
     afterIntro: (nama) => render('afterIntro', { nama }),

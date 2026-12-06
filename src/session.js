@@ -4,7 +4,6 @@ import path from 'node:path';
 
 import makeWASocket, {
     DisconnectReason,
-    fetchLatestBaileysVersion,
     generateMessageIDV2,
     getContentType,
     isJidBroadcast,
@@ -33,6 +32,7 @@ import { withDeadline } from './deadline.js';
 import { clearSessionState, enqueueDelivery, pendingDeliveries, rememberRetryMessage, retryMessage } from './delivery.js';
 import { OutgoingMessages } from './outgoing-messages.js';
 import { fixOwnDeviceRetries } from './own-device-retry.js';
+import { resolveWaVersion } from './wa-version.js';
 
 const MAX_BACKOFF_MS = 60000;
 const RECONNECTS_BEFORE_ALERT = 3;
@@ -40,6 +40,12 @@ const CATALOG_FIRST_DELAY_MS = 60000;
 const CATALOG_RETRY_MS = [3 * 60000, 10 * 60000];
 const CATALOG_LONG_RETRY_MS = [30 * 60000, 2 * 3600000, 6 * 3600000];
 const INTAKE_REPORT_MS = 3600000;
+
+const describeFailure = (error, statusCode) => {
+    const message = error?.message ?? null;
+
+    return statusCode === 405 && message === 'Connection Failure' ? 'Connection Failure (kode 405)' : message;
+};
 
 const freshIntake = () => ({ events: 0, notify: 0, append: 0, customers: 0, ownDevices: 0, waiting: 0 });
 
@@ -67,7 +73,7 @@ export const isRecentCatchUp = (message, now = Date.now()) => now / 1000 - Numbe
 export class Session {
     constructor(row, bot, deps = {}) {
         this.makeSocket = deps.makeSocket ?? makeWASocket;
-        this.fetchVersion = deps.fetchVersion ?? fetchLatestBaileysVersion;
+        this.fetchVersion = deps.fetchVersion ?? resolveWaVersion;
         this.authState = deps.authState ?? useSqliteAuthState;
         this.bot = bot;
         this.id = row.id;
@@ -90,6 +96,9 @@ export class Session {
         this.generation = 0;
         this.intake = freshIntake();
         this.drops = 0;
+        this.lastStatusCode = null;
+        this.waVersion = null;
+        this.versionLabel = null;
         this.connectedAt = null;
         this.disconnectedAt = null;
         this.retryCounterCache = makePlaceholderCache();
@@ -155,7 +164,10 @@ export class Session {
         const { state, saveCreds, clear } = await this.authState(this.id);
         this.clearCredentials = clear;
 
-        const { version } = await this.fetchVersion({ timeout: 10000 });
+        const resolved = await this.fetchVersion({ timeout: 10000, force: this.lastStatusCode === 405 });
+        const { version } = resolved;
+        this.waVersion = version;
+        this.#noteVersion(resolved);
         if (this.stopping || generation !== this.generation) return;
 
         const connectionLog = sessionHandledLog(this.baileysLog, this.log, () => {
@@ -306,6 +318,7 @@ export class Session {
             this.log.info({ number: this.phoneNumber, offlineDetik: this.disconnectedAt ? Math.round((Date.now() - this.disconnectedAt) / 1000) : null }, 'tersambung');
             this.connectedAt = Date.now();
             this.disconnectedAt = null;
+            this.lastStatusCode = null;
             this.healing.tick();
             clearTimeout(this.reconnectTimer);
             clearInterval(this.deliveryTimer);
@@ -352,7 +365,8 @@ export class Session {
 
             this.socket = null;
             this.qr = null;
-            this.lastError = lastDisconnect?.error?.message ?? null;
+            this.lastStatusCode = statusCode;
+            this.lastError = describeFailure(lastDisconnect?.error, statusCode);
 
             if (loggedOut) {
                 const why = disconnectDetail(lastDisconnect?.error);
@@ -392,11 +406,13 @@ export class Session {
         if (this.stopping || ['logged_out', 'replaced'].includes(this.state)) return;
         clearTimeout(this.reconnectTimer);
         const delay = Math.min(MAX_BACKOFF_MS, 2000 * 2 ** Math.min(this.attempts++, 6));
-        this.log.info({ delay, statusCode, error: this.lastError }, 'menyambung ulang');
+        this.log.info({ delay, statusCode, error: this.lastError, versi: this.waVersion?.join('.') ?? null }, 'menyambung ulang');
         if (this.attempts === RECONNECTS_BEFORE_ALERT) {
             this.log.error(
                 { statusCode, error: this.lastError, attempts: this.attempts },
-                `WhatsApp belum tersambung lagi setelah ${this.attempts} kali mencoba; bot terus mencoba`,
+                statusCode === 405
+                    ? 'WhatsApp menolak sambungan bot (kode 405): versi WhatsApp Web yang dipakai bot sudah terlalu lama'
+                    : `WhatsApp belum tersambung lagi setelah ${this.attempts} kali mencoba; bot terus mencoba`,
             );
         }
 
@@ -464,6 +480,17 @@ export class Session {
             if (!selfTest) this.#noteIncoming();
 
             this.bot.onIncoming(this.key, this, { jid, id: message.key.id, text, hasImage, hasAudio, attachment, quoted, selfTest });
+        }
+    }
+
+    #noteVersion({ version, source = null, isLatest = null, failures = [] }) {
+        const text = Array.isArray(version) ? version.join('.') : 'tidak diketahui';
+        const label = `${text}|${source}`;
+        if (this.versionLabel === label) return;
+        this.versionLabel = label;
+        this.log.info({ versi: text, sumber: source, terbaru: isLatest, gagal: failures }, 'versi WhatsApp Web yang dipakai');
+        if (isLatest === false) {
+            this.log.warn({ quiet: true, versi: text, sumber: source, gagal: failures }, 'versi WhatsApp Web terbaru tidak bisa diambil, bot memakai versi simpanan');
         }
     }
 

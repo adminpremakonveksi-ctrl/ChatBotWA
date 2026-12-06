@@ -1,9 +1,11 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('menu', 'mulai', 'update', 'prepare', 'start', 'install', 'stop', 'status', 'open', 'log', 'uninstall', 'service')]
+    [ValidateSet('menu', 'mulai', 'update', 'prepare', 'start', 'install', 'stop', 'status', 'open', 'log', 'uninstall', 'service', 'autoupdate')]
     [string]$Action = 'menu',
 
-    [switch]$NoPause
+    [switch]$NoPause,
+
+    [switch]$DefineOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,6 +16,7 @@ $logDir = Join-Path $root 'logs'
 $logFile = Join-Path $logDir 'bot.log'
 $TaskName = 'ChatBot Prema'
 $script:AiNotReadyExitCode = 2
+$script:BotExitWaitSeconds = 60
 
 function Write-Step { param([string]$Text) Write-Host "`n==> $Text" -ForegroundColor Cyan }
 function Write-Ok { param([string]$Text) Write-Host "    $Text" -ForegroundColor Green }
@@ -491,6 +494,7 @@ function Invoke-Service {
                 Move-Item $logFile (Join-Path $logDir $kept[0]) -Force
             }
 
+            Wait-UpdateLock | Out-Null
             Add-Content -Path $logFile -Value "`r`n===== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') bot dinyalakan ====="
 
             $env:PRINT_QR = 'false'
@@ -703,6 +707,235 @@ function Invoke-Update {
     Write-UpdateEnd $aiReady
 }
 
+function Get-ShortSha {
+    param([string]$Sha)
+    if (-not $Sha) { return '' }
+    if ($Sha.Length -le 7) { return $Sha }
+    return $Sha.Substring(0, 7)
+}
+
+function Write-UpdateLog {
+    param([string]$Text)
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    Add-Content -Path $logFile -Value "===== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') pembaruan otomatis: $Text ====="
+}
+
+function Write-UpdateResult {
+    param([bool]$Ok, [string]$Sha, [string]$From, [string]$Reason, [bool]$RolledBack)
+
+    $dataDir = Join-Path $root 'data'
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    $payload = [ordered]@{ ok = $Ok; sha = $Sha; from = $From; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    if (-not $Ok) {
+        $payload.reason = $Reason
+        $payload.rolledBack = $RolledBack
+    }
+    [System.IO.File]::WriteAllText((Join-Path $dataDir 'pembaruan-hasil.json'), ($payload | ConvertTo-Json -Compress))
+}
+
+function Start-BotIfStopped {
+    try {
+        $task = Get-Task
+        if (-not $task -or $task.State -ne 'Running') {
+            Start-ScheduledTask -TaskName $TaskName
+            Write-UpdateLog 'bot dinyalakan lagi'
+        }
+    } catch {
+        Write-UpdateLog "gagal menyalakan bot: $($_.Exception.Message)"
+    }
+}
+
+function Get-UpdateLockPath { return Join-Path (Join-Path $root 'data') 'pembaruan.lock' }
+
+function Test-LiveUpdateLock {
+    param([string]$Path)
+
+    if (-not $Path) { $Path = Get-UpdateLockPath }
+    if (-not (Test-Path $Path)) { return $false }
+
+    try {
+        if (((Get-Date) - (Get-Item $Path).LastWriteTime).TotalMinutes -ge 30) { return $false }
+
+        $owner = 0
+        $raw = Get-Content -LiteralPath $Path -Raw -ErrorAction SilentlyContinue
+        if ($raw -and $raw.Trim().StartsWith('{')) {
+            try { $owner = [int](($raw | ConvertFrom-Json).pid) } catch { $owner = 0 }
+        }
+        if ($owner -le 0) { return $true }
+
+        return [bool](Get-Process -Id $owner -ErrorAction SilentlyContinue)
+    } catch {
+        return $false
+    }
+}
+
+function Release-UpdateLock {
+    param([string]$Path)
+
+    if (-not $Path) { $Path = Get-UpdateLockPath }
+    Remove-Item $Path -Force -ErrorAction SilentlyContinue
+}
+
+function Wait-UpdateLock {
+    param([int]$PollSeconds = 2)
+
+    $waited = $false
+    while (Test-LiveUpdateLock) {
+        if (-not $waited) {
+            $waited = $true
+            Write-UpdateLog 'pembaruan otomatis sedang berjalan, bot ditahan sebentar'
+        }
+        Start-Sleep -Seconds $PollSeconds
+    }
+    if ($waited) { Write-UpdateLog 'pembaruan otomatis selesai, bot dinyalakan lagi' }
+
+    return $waited
+}
+
+function Write-StartMarker {
+    $dataDir = Join-Path $root 'data'
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    $payload = [ordered]@{ pid = $PID; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    [System.IO.File]::WriteAllText((Join-Path $dataDir 'pembaruan-mulai.json'), ($payload | ConvertTo-Json -Compress))
+}
+
+function Write-RunningMarker {
+    $dataDir = Join-Path $root 'data'
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    $payload = [ordered]@{ pid = $PID; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    [System.IO.File]::WriteAllText((Join-Path $dataDir 'pembaruan-jalan.json'), ($payload | ConvertTo-Json -Compress))
+}
+
+function Write-RefusedMarker {
+    param([string]$Reason)
+
+    $dataDir = Join-Path $root 'data'
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    $payload = [ordered]@{ reason = $Reason; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+    [System.IO.File]::WriteAllText((Join-Path $dataDir 'pembaruan-ditolak.json'), ($payload | ConvertTo-Json -Compress))
+}
+
+function Wait-BotExit {
+    param([int]$Seconds = 60)
+
+    for ($i = 0; $i -lt $Seconds; $i++) {
+        if (-not @(Get-BotProcesses).Count) { return $true }
+        Start-Sleep -Seconds 1
+    }
+
+    return -not @(Get-BotProcesses).Count
+}
+
+function Invoke-AutoUpdate {
+    $dataDir = Join-Path $root 'data'
+    $lockFile = Join-Path $dataDir 'pembaruan.lock'
+    $backupDir = Join-Path $dataDir 'kode-sebelumnya'
+    $previous = Get-InstalledVersion
+    $held = $false
+
+    try {
+        Write-StartMarker
+
+        if (Test-DevCheckout) {
+            Write-UpdateLog 'dilewati: folder developer (git)'
+            Write-RefusedMarker 'folder developer, pembaruan otomatis dilewati'
+            return
+        }
+        if (-not (Test-Admin)) {
+            Write-UpdateLog 'dilewati: butuh hak Administrator'
+            Write-RefusedMarker 'pembaruan otomatis butuh hak Administrator'
+            return
+        }
+        if (Test-LiveUpdateLock $lockFile) {
+            Write-UpdateLog 'dilewati: pembaruan lain masih berjalan'
+            Write-RefusedMarker 'pembaruan lain sedang berjalan'
+            return
+        }
+        Remove-Item $lockFile -Force -ErrorAction SilentlyContinue
+
+        New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+        $lock = [ordered]@{ pid = $PID; at = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+        Set-Content -LiteralPath $lockFile -Value ($lock | ConvertTo-Json -Compress) -Encoding ascii
+        $held = $true
+
+        $latest = Get-LatestVersion
+        if (-not $latest -or -not $latest.Sha) {
+            Write-UpdateLog 'tidak ada versi baru'
+            Write-RefusedMarker 'versi terbaru tidak bisa dibaca'
+            return
+        }
+        if ($latest.Sha -eq $previous) {
+            Write-UpdateLog 'tidak ada versi baru'
+            Write-RefusedMarker 'sudah versi terbaru'
+            return
+        }
+
+        Write-RunningMarker
+        Write-UpdateLog "versi baru $(Get-ShortSha $latest.Sha) disiapkan"
+
+        if (-not (Wait-BotExit -Seconds $script:BotExitWaitSeconds)) {
+            Write-UpdateLog 'bot belum berhenti; bot dihentikan paksa sebelum memasang'
+        }
+
+        Remove-Item $backupDir -Recurse -Force -ErrorAction SilentlyContinue
+        New-Item -ItemType Directory -Force -Path $backupDir | Out-Null
+        & robocopy $root $backupDir /MIR /XD data media logs node_modules .git /XF .env /NFL /NDL /NJH /NJS /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "Gagal menyalin kode lama (robocopy $LASTEXITCODE)." }
+        Write-UpdateLog 'kode lama disalin ke data\kode-sebelumnya'
+
+        $healthy = $false
+        $reason = ''
+        try {
+            Install-UpdateFiles $latest
+            Initialize-Bot | Out-Null
+            Release-UpdateLock $lockFile
+            $held = $false
+            Start-ScheduledTask -TaskName $TaskName
+            $healthy = [bool](Wait-Health -Seconds 90)
+            if (-not $healthy) { $reason = 'versi baru tidak menjawab dalam 90 detik' }
+        } catch {
+            $reason = $_.Exception.Message
+        }
+
+        if ($healthy) {
+            Set-InstalledVersion $latest.Sha
+            Write-UpdateResult -Ok $true -Sha $latest.Sha -From $previous
+            Write-UpdateLog "selesai: versi $(Get-ShortSha $latest.Sha) berjalan"
+            return
+        }
+
+        Write-UpdateLog "gagal: $reason"
+        try { Invoke-Stop -Quiet } catch { Write-UpdateLog "gagal menghentikan bot: $($_.Exception.Message)" }
+
+        $restored = $false
+        try {
+            & robocopy $backupDir $root /MIR /XD data media logs node_modules .git /XF .env /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "Gagal mengembalikan kode lama (robocopy $LASTEXITCODE)." }
+            $restored = $true
+            Initialize-Bot | Out-Null
+        } catch {
+            Write-UpdateLog "pengembalian kode lama gagal: $($_.Exception.Message)"
+        }
+
+        try {
+            Release-UpdateLock $lockFile
+            $held = $false
+            Start-ScheduledTask -TaskName $TaskName
+        } catch {
+            Write-UpdateLog "gagal menyalakan bot: $($_.Exception.Message)"
+        }
+
+        $rolledBack = $restored -and [bool](Wait-Health -Seconds 90)
+        Write-UpdateResult -Ok $false -Sha $latest.Sha -From $previous -Reason $reason -RolledBack $rolledBack
+        Write-UpdateLog "kembali ke versi lama: $rolledBack"
+    } catch {
+        Write-UpdateLog "berhenti: $($_.Exception.Message)"
+    } finally {
+        if ($held) { Release-UpdateLock $lockFile }
+        Start-BotIfStopped
+    }
+}
+
 function Show-Menu {
     while ($true) {
         Write-Host ''
@@ -757,28 +990,31 @@ function Disable-QuickEdit {
     }
 }
 
-if ($Action -ne 'service') { Disable-QuickEdit }
+if (-not $DefineOnly) {
+    if ($Action -ne 'service') { Disable-QuickEdit }
 
-try {
-    switch ($Action) {
-        'menu' { Show-Menu }
-        'mulai' { Invoke-Mulai }
-        'update' { Invoke-Update; Read-Host "`n  Tekan Enter untuk menutup" | Out-Null }
-        'start' { Invoke-Start }
-        'install' { Invoke-Install; if (-not $NoPause) { Read-Host "`n  Tekan Enter untuk menutup" | Out-Null } }
-        'prepare' {
-            Initialize-Bot | Out-Null
-            if (-not (Invoke-LocalAiSetup)) { exit $script:AiNotReadyExitCode }
+    try {
+        switch ($Action) {
+            'menu' { Show-Menu }
+            'mulai' { Invoke-Mulai }
+            'update' { Invoke-Update; Read-Host "`n  Tekan Enter untuk menutup" | Out-Null }
+            'start' { Invoke-Start }
+            'install' { Invoke-Install; if (-not $NoPause) { Read-Host "`n  Tekan Enter untuk menutup" | Out-Null } }
+            'prepare' {
+                Initialize-Bot | Out-Null
+                if (-not (Invoke-LocalAiSetup)) { exit $script:AiNotReadyExitCode }
+            }
+            'stop' { Invoke-Stop }
+            'status' { Invoke-Status }
+            'open' { Start-Process (Get-Url) }
+            'log' { Invoke-Log }
+            'uninstall' { Invoke-Uninstall; Read-Host "`n  Tekan Enter untuk menutup" | Out-Null }
+            'service' { Invoke-Service }
+            'autoupdate' { Invoke-AutoUpdate }
         }
-        'stop' { Invoke-Stop }
-        'status' { Invoke-Status }
-        'open' { Start-Process (Get-Url) }
-        'log' { Invoke-Log }
-        'uninstall' { Invoke-Uninstall; Read-Host "`n  Tekan Enter untuk menutup" | Out-Null }
-        'service' { Invoke-Service }
+    } catch {
+        Write-Host "`n  GAGAL: $($_.Exception.Message)" -ForegroundColor Red
+        if ($Action -ne 'service' -and -not $NoPause) { Read-Host '  Tekan Enter untuk menutup' | Out-Null }
+        exit 1
     }
-} catch {
-    Write-Host "`n  GAGAL: $($_.Exception.Message)" -ForegroundColor Red
-    if ($Action -ne 'service' -and -not $NoPause) { Read-Host '  Tekan Enter untuk menutup' | Out-Null }
-    exit 1
 }

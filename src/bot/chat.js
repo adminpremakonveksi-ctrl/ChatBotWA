@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 import { config } from '../config.js';
+import { now as stampNow } from '../db.js';
 import { logger } from '../logger.js';
 import { dropGreeting } from './ai-text.js';
 import { allowAiCall } from './classify.js';
@@ -478,10 +479,15 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     }
 
     const first = conv.step === 'new';
-    if (first && !input.autoGreeted) say(name ? replies.greetKnown(name) : replies.greetUnknown());
+    const returning = !first && conv.introduced_at === null;
+    const quietAfterAuto = first && Boolean(input.autoGreeted) && ['greeting', 'ack'].includes(r.intent);
+    if (first && !input.autoGreeted) say(replies.withIdentity(name ? replies.greetKnown(name) : replies.greetUnknown()));
+    else if (first && !quietAfterAuto) say(replies.introBot());
+    else if (returning) say(replies.reintroBot());
+    if (actions.some((action) => action.type === 'text')) patch.introduced_at = stampNow();
 
+    if (quietAfterAuto) return { actions, patch: { ...patch, step: 'new' } };
     if (first && ['greeting', 'introduction', 'ack'].includes(r.intent) && !r.isQuestion) return { actions, patch };
-    if (first && input.autoGreeted && ['greeting', 'ack'].includes(r.intent)) return { actions, patch };
 
     if (r.intent === 'voice') {
         say(replies.voiceNote());
@@ -534,7 +540,7 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     let answer;
     try {
         answer = await ask(
-            { text: input.text, history: input.history ?? [], attachments: input.attachments ?? [], quoted: input.quoted, name, origin: conv.origin ?? r.origin ?? null, who: input.who, order, focus: order.produk ? [order.produk] : [], greeted: first || Boolean(input.autoGreeted), now: input.now },
+            { text: input.text, history: input.history ?? [], attachments: input.attachments ?? [], quoted: input.quoted, name, origin: conv.origin ?? r.origin ?? null, who: input.who, order, focus: order.produk ? [order.produk] : [], greeted: first || returning || Boolean(input.autoGreeted), now: input.now },
             { media, fetchImpl },
         );
     } catch (error) {

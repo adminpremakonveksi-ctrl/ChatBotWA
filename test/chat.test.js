@@ -61,7 +61,7 @@ test('the first message gets the fixed greeting; a plain hello does not call the
     assert.deepEqual(texts(asks.actions), [replies.greetUnknown(), answer().reply]);
 
     const salam = await withAi(() => chatTurn({ step: 'new' }, { text: 'mau tanya jaket', who: 't1', autoGreeted: true }, { media, ask }));
-    assert.deepEqual(texts(salam.actions), [answer().reply]);
+    assert.deepEqual(texts(salam.actions), [replies.introBot(), answer().reply], 'after the Business Salam the bot still says who it is before it answers');
 });
 
 test('asking for a person and voice notes are answered by code, not the AI', async () => {
@@ -707,7 +707,7 @@ test('a reply never calls the customer by their school or city: the exact reply 
     assert.equal(withoutOriginAsName('Dari SMK Telkom Malang! Salam kenal', null), 'Dari SMK Telkom Malang! Salam kenal');
 
     const turn = await withAi(() => chatTurn({ step: 'new' }, { text: 'Hai kak, aku aditya dari smk telkom malang mau nanya-nanya nih!', who: 't-reply-clean', autoGreeted: true }, { media, ask: async () => answer({ reply: 'Dari SMK Telkom Malang! Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?' }) }));
-    assert.deepEqual(texts(turn.actions), ['Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?']);
+    assert.deepEqual(texts(turn.actions), [replies.introBot(), 'Salam kenal ya 😊 Mau tanya-tanya tentang produk apa nih, Kak?']);
 });
 
 test('migration 030 adds role and product words to the not-a-name list for existing clients, once, and respects what the shop removed', async () => {

@@ -141,6 +141,11 @@ const FIELDS = {
         get: () => config.recap.alerts,
         set: (v) => (config.recap.alerts = v),
     },
+    autoUpdate: {
+        validate: (v) => !(v === false || v === 'false' || v === '0' || v === 0),
+        get: () => config.update.auto,
+        set: (v) => (config.update.auto = v),
+    },
     recapTo: { validate: phones, get: () => config.recap.to, set: (v) => (config.recap.to = v) },
     holidays: { validate: parseHolidays, get: () => config.bot.holidays, set: (v) => (config.bot.holidays = v) },
     recapAt: {
