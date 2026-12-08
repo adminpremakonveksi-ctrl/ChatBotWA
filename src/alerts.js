@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { keyStatus } from './ai-keys.js';
 import { config } from './config.js';
 import { getSetting, setSetting } from './db.js';
+import { describeError } from './error-detail.js';
 import { errorsSince, latestErrorId } from './errors.js';
 import { healed } from './heal-log.js';
 import { logger } from './logger.js';
@@ -162,7 +163,7 @@ export async function deliverHealWarning({ session, bot }, sent = []) {
         setSetting(HEAL_PENDING_KEY, '');
         sent.push('pemulihan');
     } catch (error) {
-        log.info({ err: error.message }, 'kabar sambungan tidak pulih belum terkirim, dicoba lagi');
+        log.info({ err: error.message, rincian: describeError(error) }, 'kabar sambungan tidak pulih belum terkirim, dicoba lagi');
     }
 
     return sent;
@@ -185,7 +186,7 @@ export async function deliverSilenceNotices({ session, bot }, sent = []) {
             setSetting(SILENCE_PENDING_KEY, '');
             sent.push('diam');
         } catch (error) {
-            log.info({ err: error.message }, 'kabar bot tidak menerima pesan belum terkirim, dicoba lagi');
+            log.info({ err: error.message, rincian: describeError(error) }, 'kabar bot tidak menerima pesan belum terkirim, dicoba lagi');
 
             return sent;
         }
@@ -198,7 +199,7 @@ export async function deliverSilenceNotices({ session, bot }, sent = []) {
             setSetting(SILENCE_RECOVERY_KEY, '');
             sent.push('diam-pulih');
         } catch (error) {
-            log.info({ err: error.message }, 'kabar bot menerima pesan lagi belum terkirim, dicoba lagi');
+            log.info({ err: error.message, rincian: describeError(error) }, 'kabar bot menerima pesan lagi belum terkirim, dicoba lagi');
         }
     }
 
@@ -242,7 +243,7 @@ export async function checkAlerts({ manager, bot }, at = Date.now()) {
             setSetting(UPDATE_NOTICE_KEY, '');
             sent.push('pembaruan');
         }).catch((error) => {
-            log.info({ err: error.message }, 'pemberitahuan pembaruan belum terkirim, dicoba lagi');
+            log.info({ err: error.message, rincian: describeError(error) }, 'pemberitahuan pembaruan belum terkirim, dicoba lagi');
         })
         : Promise.resolve();
 
@@ -280,7 +281,7 @@ export function startAlerts({ manager, bot }) {
             const { sent } = await checkAlerts({ manager, bot });
             if (sent.length) log.info({ sent }, 'peringatan dikirim ke pemilik');
         } catch (error) {
-            log.info({ err: error.message }, 'peringatan ke pemilik belum terkirim, dicoba lagi');
+            log.info({ err: error.message, rincian: describeError(error) }, 'peringatan ke pemilik belum terkirim, dicoba lagi');
         } finally {
             running = false;
         }

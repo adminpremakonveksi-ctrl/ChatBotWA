@@ -18,13 +18,14 @@ import { useSqliteAuthState } from './auth-state.js';
 import { queueSilenceNotice, queueSilenceRecovery, silenceNoticeAllowed, SILENCE_FROM, SILENCE_NOTICE_MS, SILENCE_UNTIL } from './alerts.js';
 import { keyStatus } from './ai-keys.js';
 import { storeMessageLooksAuto } from './bot/auto-messages.js';
-import { NO_CATALOG_LINK_NOTE, recordSyncError, syncCatalog, testCatalog } from './bot/catalog.js';
+import { catalogFailureFields, catalogOwner, NO_CATALOG_LINK_NOTE, recordSyncError, syncCatalog, testCatalog } from './bot/catalog.js';
+import { BusinessAccountCheck } from './catalog-business.js';
 import { healed } from './heal-log.js';
 import { disconnectDetail, disconnectText, noteRelink, relinkSummary } from './relink-log.js';
 import { logMessage, markHandover, markSeen, wasSeen } from './bot/store.js';
 import { isBotActive, inWindow, localClock, localDateString } from './bot/schedule.js';
 import { fixDeviceCacheNotifications, fixMexNotifications, makePlaceholderCache, sessionHandledLog } from './baileys-fixes.js';
-import { conversationJid, learnFromKey, setOwnIdentity, userOf, withLidFallback } from './lid.js';
+import { conversationJid, isPn, learnFromKey, lidJidOf, setOwnIdentity, userOf, withLidFallback } from './lid.js';
 import { loggedText } from './log-text.js';
 import { MIME } from './bot/media.js';
 import { config } from './config.js';
@@ -33,7 +34,7 @@ import { logger } from './logger.js';
 import { MessageHealing, deviceOfJid } from './message-healing.js';
 import { incomingRows } from './inbox.js';
 import { withDeadline } from './deadline.js';
-import { clearSessionState, enqueueDelivery, pendingDeliveries, rememberRetryMessage, retryMessage } from './delivery.js';
+import { clearSessionState, enqueueDelivery, flushFailureFields, pendingDeliveries, preparedRetryMessage, rememberRetryMessage, retryMessage } from './delivery.js';
 import { OutgoingMessages } from './outgoing-messages.js';
 import { fixOwnDeviceRetries } from './own-device-retry.js';
 import { ensurePreKeys } from './prekeys.js';
@@ -41,7 +42,9 @@ import { checkSilence, lastNetworkText, networkHourly, probeOnDisconnect } from 
 import { noteBeat } from './run-state.js';
 import { noteDevices, noteIdentity, resetDevices } from './devices.js';
 import { quietError } from './quiet-log.js';
+import { describeError, wrapSocketErrors } from './error-detail.js';
 import { resolveWaVersion } from './wa-version.js';
+import { SendDeviceProbe, badRequestOfSessions } from './send-probe.js';
 
 const MAX_BACKOFF_MS = 60000;
 const RECONNECTS_BEFORE_ALERT = 3;
@@ -55,6 +58,9 @@ const SILENCE_CHECK_MS = 5 * 60000;
 const PREKEY_TOPUP_MS = 20 * 60000;
 const PREKEY_FIRST_DELAY_MS = 5000;
 const DISCONNECT_PROBE_MS = 20000;
+const LID_SEND_MEMORY_MS = 24 * 3600000;
+const LID_UNKNOWN_REPEAT_MS = 10 * 60000;
+const LID_SEND_KEPT = 200;
 const NODE_TAGS = ['message', 'receipt', 'notification', 'ack', 'presence', 'iq', 'ib', 'call', 'chatstate'];
 const LAST_NODE_SETTING = 'incoming:last_node_at';
 
@@ -69,6 +75,16 @@ const freshIntake = () => ({ events: 0, notify: 0, append: 0, customers: 0, ownD
 const freshNodes = () => ({ ...Object.fromEntries(NODE_TAGS.map((tag) => [tag, 0])), lain: 0 });
 
 const toIso = (at) => (at ? new Date(at).toISOString() : null);
+
+const lastDigits = (jid) => userOf(jid).slice(-4);
+
+const shortFailure = (error) => {
+    const message = String(error?.message ?? '').trim();
+    if (/^bad-request$/i.test(message)) return 'bad-request';
+    const code = error?.code ?? error?.output?.statusCode ?? error?.statusCode;
+
+    return String(code ?? (message || 'gagal')).slice(0, 60);
+};
 
 const settingIso = (value) => {
     if (!value) return null;
@@ -159,7 +175,23 @@ export class Session {
         this.disconnectedAt = null;
         this.retryCounterCache = makePlaceholderCache();
         this.decryptCache = makePlaceholderCache(15 * 60000);
+        this.userDevicesCache = null;
+        this.lidSendMemory = new Map();
+        this.mainDeviceMemory = new Map();
+        this.lidUnknownNoted = new Map();
+        this.allRoutesNoted = new Map();
+        this.sendDeadlineMs = deps.sendDeadlineMs ?? 120000;
         this.log = logger.child({ session: row.key });
+        this.sendProbe = new SendDeviceProbe({
+            log: this.log,
+            clock: this.now,
+            cache: () => this.userDevicesCache,
+            isConnected: (socket) => this.state === 'connected' && this.socket === socket,
+        });
+        this.catalogFailures = 0;
+        this.catalogAttempts = 0;
+        this.catalogFailedSince = null;
+        this.businessCheck = new BusinessAccountCheck({ log: this.log, clock: this.now });
         this.healing = new MessageHealing({
             onUnresolvedOwn: (key) => {
                 if (!this.bot.isBotMessage(key.id)) markHandover(this.key, conversationJid(key.remoteJid), 'pesan perangkat toko belum terbaca');
@@ -247,7 +279,7 @@ export class Session {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return true;
             try { return this.healing.failed(detail); }
             catch (error) {
-                this.log.error({ err: error.message }, 'gagal menyimpan status pemulihan pesan');
+                this.log.error({ err: error.message, rincian: describeError(error) }, 'gagal menyimpan status pemulihan pesan');
                 return false;
             }
         }, new Map(), (level, first, message) => {
@@ -260,6 +292,7 @@ export class Session {
             });
         });
         const userDevicesCache = makePlaceholderCache(5 * 60000);
+        this.userDevicesCache = userDevicesCache;
         const socket = this.makeSocket({
             version,
             auth: {
@@ -283,6 +316,8 @@ export class Session {
         });
 
         this.socket = socket;
+        wrapSocketErrors(socket);
+        this.sendProbe.install(socket);
         clearTimeout(this.connectionTimer);
         this.connectionTimer = setTimeout(() => {
             if (!this.stopping && this.socket === socket && generation === this.generation && this.state === 'connecting') {
@@ -321,7 +356,7 @@ export class Session {
 
         socket.ev.on('creds.update', () => {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return;
-            saveCreds().catch((error) => this.log.error({ err: error.message }, 'gagal menyimpan sesi WhatsApp'));
+            saveCreds().catch((error) => this.log.error({ err: error.message, rincian: describeError(error) }, 'gagal menyimpan sesi WhatsApp'));
         });
         socket.ev.on('creds.update', (update) => {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return;
@@ -330,14 +365,14 @@ export class Session {
         socket.ev.on('connection.update', (update) => {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return;
             this.#onConnectionUpdate(update, socket).catch((error) => {
-                this.log.error({ err: error.message }, 'gagal memproses status WhatsApp');
+                this.log.error({ err: error.message, rincian: describeError(error) }, 'gagal memproses status WhatsApp');
                 if (!this.stopping && generation === this.generation) this.#scheduleReconnect();
             });
         });
         socket.ev.on('messages.upsert', (event) => {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return;
             this.#countIntake(event);
-            this.#onMessages(event).catch((error) => this.log.error({ err: error.message }, 'gagal memproses pesan WhatsApp'));
+            this.#onMessages(event).catch((error) => this.log.error({ err: error.message, rincian: describeError(error) }, 'gagal memproses pesan WhatsApp'));
         });
         socket.ev.on('messages.update', (updates) => {
             if (this.stopping || generation !== this.generation || this.socket !== socket) return;
@@ -412,10 +447,16 @@ export class Session {
             clearInterval(this.deliveryTimer);
             const flush = () => Promise.resolve().then(() => this.bot.flushPending?.(this.key, this)).catch((error) => {
                 const quiet = error.code === 'RECOVERY_PENDING' || /connection closed|timed? ?out|econnreset|enotfound|sedang tidak tersambung/i.test(error.message);
-                this.log.warn({ quiet, err: error.message, pending: pendingDeliveries(this.key).length }, 'balasan tertunda, akan dikirim ulang otomatis');
+                this.log.warn({
+                    quiet,
+                    err: error.message,
+                    rincian: describeError(error),
+                    ...flushFailureFields(this.key, error),
+                    pending: pendingDeliveries(this.key).length,
+                }, 'balasan tertunda, akan dikirim ulang otomatis');
             }).then(() => {
                 if (this.state === 'connected' && this.socket === socket) return this.bot.recoverIncoming?.(this.key, this);
-            }).catch((error) => this.log.error({ err: error.message }, 'gagal melanjutkan pesan masuk tertunda'));
+            }).catch((error) => this.log.error({ err: error.message, rincian: describeError(error) }, 'gagal melanjutkan pesan masuk tertunda'));
             flush();
             this.deliveryTimer = setInterval(flush, 30000);
             this.deliveryTimer.unref?.();
@@ -425,7 +466,7 @@ export class Session {
             clearInterval(this.inboxTimer);
             this.inboxTimer = setInterval(() => {
                 if (this.state === 'connected' && this.socket === socket) {
-                    this.bot.recoverIncoming?.(this.key, this)?.catch((error) => this.log.error({ err: error.message }, 'gagal melanjutkan pesan masuk tertunda'));
+                    this.bot.recoverIncoming?.(this.key, this)?.catch((error) => this.log.error({ err: error.message, rincian: describeError(error) }, 'gagal melanjutkan pesan masuk tertunda'));
                 }
             }, 5000);
             this.inboxTimer.unref?.();
@@ -453,6 +494,7 @@ export class Session {
 
             this.socket = null;
             this.qr = null;
+            this.userDevicesCache = null;
             this.lastStatusCode = statusCode;
             this.lastError = describeFailure(lastDisconnect?.error, statusCode);
             this.#probeDisconnect(statusCode);
@@ -899,13 +941,238 @@ export class Session {
             }
             return canSend();
         };
-        try {
-            const result = await withDeadline(() => this.outgoing.send(socket, jid, Session.content(action), messageId, canDeliver), 120000, 'WhatsApp send');
-            rememberRetryMessage(this.key, result);
-        } catch (error) {
-            if (this.socket === socket && /connection closed|timed? ?out|econnreset|enotfound/i.test(error.message)) socket.end(error);
-            throw error;
+        const outcome = await this.#deliverWithFallbacks({ socket, jid, action, messageId, canDeliver });
+        if (outcome.delivered) {
+            rememberRetryMessage(this.key, outcome.result);
+            return;
         }
+        const error = outcome.error;
+        if (this.socket === socket && /connection closed|timed? ?out|econnreset|enotfound/i.test(error.message)) socket.end(error);
+        this.sendProbe.noteFailure(socket, jid, outcome.firstError ?? error);
+        throw error;
+    }
+
+    #rememberedLid(jid) {
+        if (!isPn(jid)) return null;
+        const key = userOf(jid);
+        const at = this.now();
+        const stamp = this.lidSendMemory.get(key);
+        if (stamp === undefined) return null;
+        const lidJid = at - stamp < LID_SEND_MEMORY_MS ? lidJidOf(jid) : null;
+        if (!lidJid) {
+            this.lidSendMemory.delete(key);
+            return null;
+        }
+
+        return lidJid;
+    }
+
+    #rememberLidSend(jid) {
+        const key = userOf(jid);
+        const at = this.now();
+        this.lidSendMemory.delete(key);
+        this.lidSendMemory.set(key, at);
+        for (const [other, stamp] of this.lidSendMemory) {
+            if (at - stamp >= LID_SEND_MEMORY_MS) this.lidSendMemory.delete(other);
+        }
+        while (this.lidSendMemory.size > LID_SEND_KEPT) this.lidSendMemory.delete(this.lidSendMemory.keys().next().value);
+    }
+
+    #rememberedMainDevice(jid) {
+        if (!isPn(jid)) return false;
+        const key = userOf(jid);
+        const at = this.now();
+        const stamp = this.mainDeviceMemory.get(key);
+        if (stamp === undefined) return false;
+        if (at - stamp >= LID_SEND_MEMORY_MS) {
+            this.mainDeviceMemory.delete(key);
+            return false;
+        }
+
+        return true;
+    }
+
+    #rememberMainDevice(jid) {
+        const key = userOf(jid);
+        const at = this.now();
+        this.mainDeviceMemory.delete(key);
+        this.mainDeviceMemory.set(key, at);
+        for (const [other, stamp] of this.mainDeviceMemory) {
+            if (at - stamp >= LID_SEND_MEMORY_MS) this.mainDeviceMemory.delete(other);
+        }
+        while (this.mainDeviceMemory.size > LID_SEND_KEPT) this.mainDeviceMemory.delete(this.mainDeviceMemory.keys().next().value);
+    }
+
+    #noteOnce(map, jid) {
+        const key = userOf(jid);
+        const at = this.now();
+        const previous = map.get(key);
+        if (previous !== undefined && at - previous < LID_UNKNOWN_REPEAT_MS) return false;
+        map.delete(key);
+        map.set(key, at);
+        while (map.size > LID_SEND_KEPT) map.delete(map.keys().next().value);
+
+        return true;
+    }
+
+    #noteLidUnknown(jid) {
+        if (!this.#noteOnce(this.lidUnknownNoted, jid)) return;
+        this.log.info({ penerima: lastDigits(jid) }, 'alamat LID penerima belum diketahui, tidak ada yang dicoba');
+    }
+
+    #noteAllRoutesRefused(jid, tried, error) {
+        if (!this.#noteOnce(this.allRoutesNoted, jid)) return;
+        this.log.warn(
+            { penerima: lastDigits(jid), jalur: tried, rincian: describeError(error) },
+            'semua jalur pengiriman ditolak WhatsApp',
+        );
+    }
+
+    #mainDeviceMessage(jid, messageId, action) {
+        const prepared = preparedRetryMessage(this.key, { id: messageId, remoteJid: jid });
+        if (prepared) return prepared;
+        if (action?.type === 'text' && action.text) return proto.Message.fromObject({ conversation: String(action.text) });
+
+        return null;
+    }
+
+    #sendAttempts(jid) {
+        const lid = isPn(jid) ? lidJidOf(jid) : null;
+        const rememberedMain = this.#rememberedMainDevice(jid);
+        const rememberedLid = this.#rememberedLid(jid);
+        const attempts = [];
+        const add = (attempt) => {
+            const duplicate = attempts.some((item) => item.address === attempt.address && item.participant === attempt.participant);
+            if (!duplicate) attempts.push(attempt);
+        };
+        const mainDevice = (address, participant, jenisAlamat, label, remembered = false) =>
+            ({ jalur: 'utama', label, kind: 'utama', address, participant, jenisAlamat, remembered });
+        if (rememberedMain) add(mainDevice(jid, `${userOf(jid)}@s.whatsapp.net`, 'pn', 'perangkat utama', true));
+        if (rememberedLid) add({ jalur: 'lid', label: 'LID', kind: 'alamat', address: rememberedLid, remembered: true });
+        add({ jalur: 'nomor', label: 'nomor', kind: 'alamat', address: jid });
+        if (lid) add({ jalur: 'lid', label: 'LID', kind: 'alamat', address: lid });
+        if (isPn(jid)) add(mainDevice(jid, `${userOf(jid)}@s.whatsapp.net`, 'pn', 'perangkat utama (nomor)'));
+        if (lid) add(mainDevice(lid, lid, 'lid', 'perangkat utama (LID)'));
+
+        return attempts;
+    }
+
+    #mainDeviceRefused(jid, attempt) {
+        const verdict = this.sendProbe.zeroVerdict(jid);
+        if (!verdict) return false;
+        const value = attempt.jenisAlamat === 'lid' ? verdict.lid : verdict.pn;
+
+        return Boolean(value) && value !== 'ok' && value !== 'tidak ada LID';
+    }
+
+    #noteDeliveryRoute(jid, attempt, index) {
+        if (attempt.kind === 'utama') {
+            this.#rememberMainDevice(jid);
+            if (attempt.remembered) return;
+            const verdict = this.sendProbe.zeroVerdict(jid);
+            const refused = verdict ? `${verdict.gagal} dari ${verdict.total} ditolak` : 'pemeriksaan perangkat belum selesai';
+            this.log.info(
+                { penerima: lastDigits(jid), jenisAlamat: attempt.jenisAlamat, hasil: 'ok', ...(verdict ? { gagal: verdict.gagal, total: verdict.total } : {}) },
+                `balasan hanya dikirim ke perangkat utama pelanggan karena server menolak kunci perangkat lain (${refused})`,
+            );
+            this.log.info({ penerima: lastDigits(jid) }, 'salinan untuk perangkat tertaut toko (komputer, admin) tidak dikirim pada jalur ini');
+            return;
+        }
+        if (attempt.jalur === 'lid') {
+            this.#rememberLidSend(jid);
+            if (index > 0) this.log.info({ penerima: lastDigits(jid), hasil: 'ok' }, 'pengiriman diulang lewat alamat LID setelah alamat nomor ditolak');
+            return;
+        }
+        if (index > 0) this.log.info({ penerima: lastDigits(jid), hasil: 'ok' }, 'alamat LID yang diingat ditolak, pengiriman kembali ke alamat nomor');
+    }
+
+    async #deliverWithFallbacks({ socket, jid, action, messageId, canDeliver }) {
+        const content = Session.content(action);
+        const deadlineAt = this.now() + this.sendDeadlineMs;
+        const timeLeft = () => Math.max(250, deadlineAt - this.now());
+        const deliver = (address) => withDeadline(
+            () => this.outgoing.send(socket, address, content, messageId, canDeliver),
+            timeLeft(),
+            'WhatsApp send',
+        );
+        const mainDeviceMessage = this.#mainDeviceMessage(jid, messageId, action);
+        const mainDeviceReady = Boolean(mainDeviceMessage) && typeof socket.relayMessage === 'function';
+        const deliverMain = (attempt) => withDeadline(
+            () => this.outgoing.sendMainDevice(socket, attempt.address, mainDeviceMessage, messageId, canDeliver, attempt.participant),
+            timeLeft(),
+            'WhatsApp send',
+        );
+        const attempts = this.#sendAttempts(jid);
+        const tried = [];
+        let firstError = null;
+        let lastError = null;
+        let mainDeviceNoted = false;
+        for (const [index, attempt] of attempts.entries()) {
+            if (index > 0) {
+                if (!badRequestOfSessions(lastError)) break;
+                if (this.now() >= deadlineAt) {
+                    this.log.info({ penerima: lastDigits(jid), jalur: attempt.label }, 'batas waktu pengiriman habis, jalur berikutnya tidak dicoba');
+                    break;
+                }
+            }
+            if (attempt.kind === 'utama' && !mainDeviceReady) {
+                if (!mainDeviceNoted) {
+                    mainDeviceNoted = true;
+                    this.log.info(
+                        { penerima: lastDigits(jid), jalur: attempt.label, alasan: mainDeviceMessage ? 'relayMessage tidak tersedia' : 'isi pesan yang akan dikirim tidak tersimpan' },
+                        'jalur perangkat utama tidak bisa dipakai untuk pesan ini',
+                    );
+                }
+                continue;
+            }
+            if (attempt.kind === 'utama' && this.#mainDeviceRefused(jid, attempt)) {
+                this.log.info(
+                    { penerima: lastDigits(jid), jalur: attempt.label, jenisAlamat: attempt.jenisAlamat },
+                    'jalur perangkat utama dilewati karena pemeriksaan perangkat membuktikan perangkat nol ditolak',
+                );
+                continue;
+            }
+            if (attempt.remembered) {
+                this.log.info(
+                    { penerima: lastDigits(jid), jalur: attempt.label },
+                    attempt.jalur === 'lid' ? 'pengiriman memakai alamat LID yang diingat' : 'pengiriman memakai jalur perangkat utama yang diingat',
+                );
+            }
+            try {
+                const result = attempt.kind === 'utama' ? await deliverMain(attempt) : await deliver(attempt.address);
+                this.#noteDeliveryRoute(jid, attempt, index);
+                return { delivered: true, result, tried };
+            } catch (error) {
+                firstError ??= error;
+                lastError = error;
+                tried.push({ jalur: attempt.label, hasil: shortFailure(error) });
+                if (attempt.jalur === 'lid' && attempt.remembered) this.lidSendMemory.delete(userOf(jid));
+                if (attempt.kind === 'utama' && attempt.remembered) this.mainDeviceMemory.delete(userOf(jid));
+                if (error?.code === 'RECOVERY_PENDING') return { delivered: false, error, firstError, tried };
+                if (attempt.jalur === 'lid' && index > 0) {
+                    this.log.info(
+                        { penerima: lastDigits(jid), hasil: 'gagal', rincian: describeError(error) },
+                        'pengiriman diulang lewat alamat LID setelah alamat nomor ditolak',
+                    );
+                }
+                if (attempt.jalur === 'nomor' && index > 0) {
+                    this.log.info(
+                        { penerima: lastDigits(jid), hasil: 'gagal', rincian: describeError(error) },
+                        'alamat LID yang diingat ditolak, pengiriman kembali ke alamat nomor',
+                    );
+                }
+                if (attempt.kind === 'utama') {
+                    this.log.info(
+                        { penerima: lastDigits(jid), jalur: attempt.label, hasil: 'gagal', rincian: describeError(error) },
+                        'pengiriman lewat perangkat utama pelanggan ditolak',
+                    );
+                }
+            }
+        }
+        if (badRequestOfSessions(firstError) && !attempts.some((item) => item.jalur === 'lid')) this.#noteLidUnknown(jid);
+        if (badRequestOfSessions(firstError) && tried.length > 1) this.#noteAllRoutesRefused(jid, tried, firstError);
+
+        return { delivered: false, error: firstError, firstError, tried };
     }
 
     static attachmentOf(contentType, content) {
@@ -969,13 +1236,14 @@ export class Session {
 
             await syncCatalog(socket, { isCurrent: () => this.socket === socket && this.state === 'connected' });
             if (this.catalogFailures) healed('Katalog WhatsApp terbaca lagi setelah sempat gagal', 'otomatis');
-            this.catalogFailures = 0;
+            this.#catalogSucceeded();
         } catch (error) {
             if (this.socket !== socket || this.state !== 'connected') return;
             const retry = CATALOG_RETRY_MS[attempt];
+            this.#catalogFailedOnce(socket);
 
             if (retry != null && /timed? ?out/i.test(error.message)) {
-                this.log.info({ err: error.message, retryInMinutes: retry / 60000 }, 'katalog WhatsApp belum terbaca, dicoba lagi');
+                this.log.info({ ...this.#catalogFields(error, attempt + 1), retryInMinutes: retry / 60000 }, 'katalog WhatsApp belum terbaca, dicoba lagi');
                 clearTimeout(this.catalogRetry);
                 this.catalogRetry = setTimeout(() => this.syncCatalogWithRetry(attempt + 1), retry);
 
@@ -1001,7 +1269,7 @@ export class Session {
         }
 
         const result = await testCatalog(this.socket, { phone });
-        if (result.ok) this.catalogFailures = 0;
+        if (result.ok) this.#catalogSucceeded();
 
         return result;
     }
@@ -1012,11 +1280,37 @@ export class Session {
         }
 
         try {
-            return await syncCatalog(this.socket);
+            const count = await syncCatalog(this.socket);
+            this.#catalogSucceeded();
+
+            return count;
         } catch (error) {
+            this.#catalogFailedOnce(this.socket);
             this.#catalogFailed(error, 1);
             throw error;
         }
+    }
+
+    #catalogSucceeded() {
+        this.catalogFailures = 0;
+        this.catalogAttempts = 0;
+        this.catalogFailedSince = null;
+    }
+
+    #catalogFailedOnce(socket) {
+        this.catalogAttempts = (this.catalogAttempts ?? 0) + 1;
+        this.catalogFailedSince ??= shopClockSeconds(this.now());
+        if (this.catalogAttempts === 1) this.businessCheck.noteFailure(socket, { phone: catalogOwner(socket)?.phone ?? null });
+    }
+
+    #catalogFields(error, attempts) {
+        return {
+            err: error.message,
+            attempts,
+            gagalBerturut: this.catalogAttempts,
+            ...(this.catalogFailedSince ? { sejak: this.catalogFailedSince } : {}),
+            ...catalogFailureFields(error),
+        };
     }
 
     #catalogFailed(error, attempts, { repeat = false } = {}) {
@@ -1025,7 +1319,7 @@ export class Session {
         } catch (writeError) {
             this.log.error({ err: writeError.message }, 'gagal menyimpan error katalog');
         }
-        this.log[repeat || error.noLinkTimeout ? 'info' : 'warn']({ err: error.message, attempts }, 'katalog WhatsApp gagal dibaca');
+        this.log[repeat || error.noLinkTimeout ? 'info' : 'warn'](this.#catalogFields(error, attempts), 'katalog WhatsApp gagal dibaca');
     }
 
     async stop() {
@@ -1056,7 +1350,12 @@ export class Session {
         const cleared = clearSessionState(this.key);
         this.retryCounterCache = makePlaceholderCache();
         this.decryptCache = makePlaceholderCache(15 * 60000);
+        this.userDevicesCache = null;
         this.outgoing.ownRetries.clear();
+        this.lidSendMemory.clear();
+        this.mainDeviceMemory.clear();
+        this.lidUnknownNoted.clear();
+        this.allRoutesNoted.clear();
         this.log.info(cleared, 'sisa data perangkat lama dibersihkan setelah logout');
     }
 
@@ -1076,7 +1375,7 @@ export class Session {
         try {
             await this.socket?.logout();
         } catch (error) {
-            this.log.warn({ err: error.message }, 'logout gagal, tetap membersihkan kredensial');
+            this.log.warn({ err: error.message, rincian: describeError(error) }, 'logout gagal, tetap membersihkan kredensial');
         }
 
         const { clear } = await useSqliteAuthState(this.id);

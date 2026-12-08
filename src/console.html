@@ -261,6 +261,8 @@ table.t th { font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; c
 .bub .t { position:absolute; right:8px; bottom:3px; font-size:10.5px; color:var(--ink-3) }
 .bub.them { align-self:flex-start; background:var(--bubble-them); border-top-left-radius:2px }
 .bub.me { align-self:flex-end; background:var(--bubble-me); border-top-right-radius:2px }
+.bub.belum { background:var(--warn-soft); box-shadow:inset 0 0 0 1.5px var(--warn) }
+.bub .unsent { display:block; font-size:11px; font-weight:650; color:var(--warn); margin-bottom:2px }
 .bub.file { font-style:italic }
 .sys { align-self:center; font-size:12px; background:var(--panel); color:var(--ink-2); padding:4px 12px; border-radius:8px; box-shadow:0 1px .5px rgba(0,0,0,.1); text-align:center; max-width:85% }
 .day { align-self:center; font-size:11.5px; background:var(--panel); color:var(--ink-3); padding:3px 10px; border-radius:7px; margin:8px 0 }
@@ -1630,7 +1632,8 @@ async function openConv(session, jid, quiet) {
     const file = (m.text || '').startsWith('[file]');
     const tag = m.direction === 'in' && m.intent ? `<div><span class="tag">${esc(INTENT[m.intent] || m.intent)}</span></div>` : '';
     const who = m.direction === 'in' ? '' : `<span class="who">${m.direction === 'cs' ? '💬 CS (dari HP)' : '🤖 Bot'}</span>`;
-    return sep + `<div class="bub ${m.direction === 'in' ? 'them' : 'me'} ${file ? 'file' : ''}">${who}${file ? '📎 ' + esc(m.text.slice(7)) : esc(m.text || '(pesan tanpa teks: suara, stiker, atau lampiran)')}${tag}<span class="t">${t}</span></div>`;
+    const unsent = m.terkirim === false ? '<span class="unsent">⏳ Belum terkirim ke pelanggan</span>' : '';
+    return sep + `<div class="bub ${m.direction === 'in' ? 'them' : 'me'} ${file ? 'file' : ''}${m.terkirim === false ? ' belum' : ''}">${who}${unsent}${file ? '📎 ' + esc(m.text.slice(7)) : esc(m.text || '(pesan tanpa teks: suara, stiker, atau lampiran)')}${tag}<span class="t">${t}</span></div>`;
   }).join('');
   const handed = c.step === 'handed_over';
   const phone = row.phone || (jid.endsWith('@s.whatsapp.net') ? jid.split('@')[0] : null);

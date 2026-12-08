@@ -204,11 +204,27 @@ export const GUIDE = [
     { match: /pesan tertunda perlu ditindaklanjuti CS|balasan tertunda terlalu lama/i, level: 'tindak',
         meaning: 'Ada pelanggan yang belum menerima balasan dari bot.',
         todo: '1) Buka Ringkasan > "Perlu ditindaklanjuti CS". 2) Balas pelanggan itu lewat WhatsApp Business di HP.' },
+    { match: /balasan tertunda, akan dikirim ulang otomatis/i, level: 'cek',
+        when: (detail) => !detail.quiet,
+        meaning: (detail) => (encryptRefused(detail)
+            ? 'Balasan ke pelanggan ini BELUM sampai. WhatsApp menolak permintaan kunci enkripsi yang dibutuhkan untuk mengirim.'
+            : 'Balasan ke pelanggan ini BELUM sampai. Bot gagal mengirimkannya dan mencoba lagi sendiri.'),
+        todo: '1) Balas pelanggan ini manual dari HP toko. 2) Bot mencoba lagi sendiri; kalau sampai 5 kali masih gagal, tekan "Salin teks" dan kirim ke developer.' },
     { match: /balasan tertunda, akan dikirim ulang otomatis/i, level: 'info',
         meaning: 'Satu balasan belum terkirim (biasanya karena sambungan putus sebentar). Bot mengirim ulang sendiri.',
         todo: TIDAK },
+    { match: /semua jalur pengiriman ditolak WhatsApp/i, level: 'tindak',
+        title: 'Balasan tidak bisa dikirim ke pelanggan lewat jalur mana pun',
+        meaning: 'Bot sudah mencoba mengirim balasan lewat alamat nomor, alamat LID, dan hanya ke perangkat utama pelanggan, tetapi WhatsApp menolak semuanya. Pelanggan itu BELUM menerima balasan.',
+        todo: '1) Balas pelanggan ini manual dari WhatsApp Business di HP toko. 2) Bot tetap mencoba lagi sendiri setiap 30 detik. 3) Tekan "Salin teks" dan kirim baris "semua jalur pengiriman ditolak WhatsApp" itu ke developer; isinya menyebut hasil tiap jalur.',
+        actions: [] },
+    { match: /pemeriksaan perangkat saat pengiriman gagal/i, level: 'info',
+        title: 'Perangkat toko diperiksa saat balasan ditolak WhatsApp',
+        meaning: probeMeaning,
+        todo: probeTodo,
+        actions: [] },
     { match: /gagal melanjutkan pesan masuk tertunda|gagal memproses (pesan|status)/i, level: 'cek', generic: true,
-        meaning: 'Satu pesan gagal diproses. Pesannya tersimpan dan dicoba lagi otomatis; bot tetap jalan.',
+        meaning: prosesMeaning,
         todo: `Tidak perlu apa-apa kalau tidak berulang. ${KIRIM}` },
 
     { match: /SQLITE_FULL|ENOSPC|no space left|disk full/i, level: 'tindak',
@@ -245,8 +261,10 @@ export const GUIDE = [
         meaning: 'File katalog atau size chart yang mau dikirim tidak ditemukan di folder media PC ini.',
         todo: '1) Buka halaman Media. 2) Unggah ulang file yang bertanda belum ada. 3) Jangan memindahkan atau menghapus isi folder media.' },
     { match: /katalog WhatsApp gagal dibaca/i, level: 'cek',
-        meaning: 'Bot belum bisa membaca katalog WhatsApp Business (nomor belum memakai WhatsApp Business, katalog kosong, atau internet lambat). Bot tetap membalas pelanggan; hanya tautan produk dari katalog yang belum bisa dipakai.',
-        todo: '1) Tidak perlu apa-apa kalau toko memang belum punya katalog. 2) Kalau punya, pastikan katalog terisi di aplikasi WhatsApp Business. Bot mencoba lagi sendiri.' },
+        title: 'Katalog WhatsApp belum terbaca',
+        meaning: catalogMeaning,
+        todo: 'Bot tetap membalas pelanggan. Tautan produk dari katalog belum bisa dipakai. Tekan Tes koneksi di halaman Media; bila tetap gagal, kirim teks ini ke developer.',
+        actions: [] },
     { match: /file media belum ada/i, level: 'cek',
         meaning: 'Ada file katalog atau size chart yang belum diunggah.',
         todo: '1) Buka tab Media di dashboard. 2) Unggah file yang masih kurang.' },
@@ -285,13 +303,105 @@ const detailText = (detail) => {
     }
 };
 
+function text(value, detail = {}) {
+    if (typeof value !== 'function') return value;
+    try {
+        return value(detail ?? {});
+    } catch {
+        return FALLBACK.meaning;
+    }
+}
+
+function encryptRefused(detail = {}) {
+    const operasi = detail?.rincian?.operasi ?? null;
+    if (operasi?.xmlns === 'encrypt' || operasi?.tagAnak === 'key') return true;
+    const said = `${detail?.err ?? ''} ${detail?.pesan ?? ''} ${detail?.rincian?.pesan ?? ''} ${detail?.rincian?.nama ?? ''}`;
+
+    return /bad-request|assertSessions|encrypt/i.test(said);
+}
+
+function devicesOf(detail = {}) {
+    return Array.isArray(detail?.perangkat) ? detail.perangkat : null;
+}
+
+function probeCounts(detail = {}) {
+    const devices = devicesOf(detail);
+    if (!devices) return null;
+    const zero = Array.isArray(detail?.perangkatNol) ? detail.perangkatNol : [];
+    const all = [...devices, ...zero];
+    const refused = all.filter((entry) => entry?.hasil !== 'ok');
+
+    return {
+        total: all.length,
+        refused: refused.length,
+        store: refused.filter((entry) => entry?.milik === 'toko').length,
+        customer: refused.filter((entry) => entry?.milik === 'penerima').length,
+        skippedStore: devices.filter((entry) => entry?.milik === 'toko' && entry?.hasil !== 'ok').length,
+        skippedCustomer: devices.filter((entry) => entry?.milik === 'penerima' && entry?.hasil !== 'ok').length,
+        lidOk: all.filter((entry) => entry?.hasilLid === 'ok').length,
+        lidRefused: all.filter((entry) => entry?.hasilLid && entry?.hasilLid !== 'ok' && entry?.hasilLid !== 'tidak ada LID').length,
+    };
+}
+
+function probeMeaning(detail) {
+    const counts = probeCounts(detail);
+    if (!counts) return 'WhatsApp menolak satu permintaan kunci enkripsi saat bot mengirim balasan. Pemeriksaan perangkatnya belum dijalankan, jadi penyebabnya belum diperiksa.';
+    const refused = counts.refused
+        ? `${counts.refused} ditolak (perangkat penerima: ${counts.customer}, perangkat toko: ${counts.store})`
+        : 'tidak ada yang ditolak';
+    const lid = counts.lidOk || counts.lidRefused
+        ? ` Alamat LID dicoba: ${counts.lidOk} diterima, ${counts.lidRefused} ditolak.`
+        : '';
+
+    return `WhatsApp menolak satu permintaan kunci enkripsi saat bot mengirim balasan. Dari ${counts.total} perangkat yang diperiksa, ${refused}.${lid}`;
+}
+
+function probeTodo(detail) {
+    const counts = probeCounts(detail);
+    const skipped = counts && (counts.skippedStore || counts.skippedCustomer)
+        ? ` Bot melewati ${counts.skippedStore} perangkat toko dan ${counts.skippedCustomer} perangkat penerima yang kuncinya ditolak.`
+        : '';
+
+    return `Tidak perlu apa-apa; bot mengirim ulang balasan sendiri.${skipped} Kalau balasan tetap tidak sampai ke pelanggan, balas manual dari HP toko dan kirim baris "pemeriksaan perangkat" itu ke developer.`;
+}
+
+function catalogMeaning(detail = {}) {
+    const failures = Number(detail?.gagalBerturut ?? detail?.attempts);
+    const count = Number.isFinite(failures) && failures > 0
+        ? `Gagal dibaca ${failures} kali berturut-turut`
+        : 'Katalog WhatsApp belum bisa dibaca';
+    const since = detail?.sejak ? ` sejak ${detail.sejak}` : '';
+    const waited = Number(detail?.lamaMenungguMs);
+    const last = Number.isFinite(waited) && waited > 0 ? ` Permintaan terakhir menunggu ${Math.round(waited / 1000)} detik.` : '';
+
+    return `${count}${since}. Bot tetap membalas pelanggan; tautan produk dari katalog belum bisa dipakai.${last}`;
+}
+
+function prosesMeaning(detail) {
+    const sent = Boolean(detail?.rincian?.operasi?.kirim) || encryptRefused(detail) ||
+        /connection closed|sedang tidak tersambung|whatsapp send/i.test(String(detail?.err ?? ''));
+
+    return sent
+        ? 'Satu balasan gagal dikirim, jadi pelanggan itu BELUM dibalas. Bot mencoba lagi sendiri.'
+        : 'Satu pesan gagal diproses. Pesannya tersimpan dan dicoba lagi otomatis; bot tetap jalan.';
+}
+
+const applies = (guide, detail) => {
+    if (!guide.when) return true;
+    try {
+        return Boolean(guide.when(detail ?? {}));
+    } catch {
+        return false;
+    }
+};
+
 const find = (message, detail) => {
     const text = String(message ?? '');
     const full = `${text} ${detailText(detail)}`;
 
-    return GUIDE.find((g) => !g.generic && g.match.test(text))
-        ?? GUIDE.find((g) => !g.generic && g.match.test(full))
-        ?? GUIDE.find((g) => g.generic && g.match.test(full))
+    return GUIDE.find((g) => !g.generic && applies(g, detail) && g.match.test(text))
+        ?? GUIDE.find((g) => !g.generic && applies(g, detail) && g.match.test(full))
+        ?? GUIDE.find((g) => g.generic && applies(g, detail) && g.match.test(full))
         ?? null;
 };
 
@@ -299,11 +409,15 @@ export const guideOf = (message, detail = {}) => {
     const found = find(message, detail);
 
     return found
-        ? { level: found.level, title: found.title ?? null, meaning: found.meaning, todo: found.todo, actions: found.actions ?? [], known: true, push: found.push !== false }
+        ? { level: found.level, title: found.title ? text(found.title, detail) : null, meaning: text(found.meaning, detail), todo: text(found.todo, detail), actions: found.actions ?? [], known: true, push: found.push !== false }
         : { ...FALLBACK, known: false };
 };
 
-export const meaningOf = (message, detail = {}) => find(message, detail)?.meaning ?? null;
+export const meaningOf = (message, detail = {}) => {
+    const found = find(message, detail);
+
+    return found ? text(found.meaning, detail) : null;
+};
 
 const TECHNICAL_CODES = [
     /\bOllama (\d{3})\b/,

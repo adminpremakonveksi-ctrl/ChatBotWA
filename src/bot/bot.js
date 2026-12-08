@@ -2,13 +2,14 @@ import path from 'node:path';
 
 import { config } from '../config.js';
 import { recordActivity } from '../activity.js';
+import { describeError } from '../error-detail.js';
 import { healed } from '../heal-log.js';
 import { logger } from '../logger.js';
 import { loggedGuard, loggedReply, loggedThought, scrubbed } from '../log-text.js';
 import { db } from '../db.js';
 import { withDeadline } from '../deadline.js';
 import { beginIncoming, cancelIncoming, completeIncoming, deferIncoming, enqueueIncoming, inboxExpired, incomingRows, MAX_ATTEMPTS } from '../inbox.js';
-import { cancelDeliveries, completeDelivery, enqueueDelivery, pendingDeliveries } from '../delivery.js';
+import { cancelDeliveries, completeDelivery, enqueueDelivery, noteDeliveryFailure, pendingDeliveries } from '../delivery.js';
 import { classify as defaultClassify } from './classify.js';
 import { isAutoMessage, releaseAutoHandovers, storeMessageLooksAuto } from './auto-messages.js';
 import { csMinutesLeft, minutesLeft, UNREADABLE_OWN } from './handover-reasons.js';
@@ -71,6 +72,7 @@ export class Bot {
         this.buffers = new Map();
         this.queues = new Map();
         this.deliveries = new Map();
+        this.deliveryAttempts = new Map();
         this.claimedIncoming = new Set();
         this.autoGreeted = new Map();
         this.log = logger.child({ part: 'bot' });
@@ -303,7 +305,7 @@ export class Bot {
             .then(task)
             .catch((error) => {
                 const quiet = error.code === 'RECOVERY_PENDING' || /connection closed|timed? ?out|econnreset|enotfound|sedang tidak tersambung/i.test(error.message);
-                this.log.error({ quiet, err: error.message, key }, 'gagal memproses pesan');
+                this.log.error({ quiet, err: error.message, rincian: describeError(error), key }, 'gagal memproses pesan');
             })
             .finally(() => {
                 if (this.queues.get(key) === next) this.queues.delete(key);
@@ -321,7 +323,7 @@ export class Bot {
         }
 
         await this.flushPending(sessionKey, transport, jid).catch((error) => {
-            this.log.info({ jid, err: error.message }, 'balasan sebelumnya masih dalam antrean');
+            this.log.info({ jid, err: error.message, rincian: describeError(error) }, 'balasan sebelumnya masih dalam antrean');
         });
 
         const conversation = this.store.loadConversation(sessionKey, jid);
@@ -575,10 +577,31 @@ export class Bot {
             }
             if (!row.staff && !this.isActive() && !row.action.selfTest) return;
             if (!pendingDeliveries(sessionKey, jid).some((r) => r.id === row.id)) continue;
-            await transport.send(jid, row.action, row.id, () => pendingDeliveries(sessionKey, jid).some((pending) => pending.id === row.id), { ignoreHold: Boolean(row.staff) });
+            try {
+                await transport.send(jid, row.action, row.id, () => pendingDeliveries(sessionKey, jid).some((pending) => pending.id === row.id), { ignoreHold: Boolean(row.staff) });
+            } catch (error) {
+                const percobaan = this.#countDeliveryFailure(row.id);
+                if (error && typeof error === 'object' && error.antrean) error.antrean.percobaan = percobaan;
+                else noteDeliveryFailure(sessionKey, jid, error, { percobaan });
+                throw error;
+            }
             completeDelivery(row.id);
+            this.deliveryAttempts.delete(row.id);
             this.log.info({ jid, id: row.id, jenis: row.action.type, teks: loggedReply(row.action), detikSejakDisiapkan: Math.max(0, Math.round((Date.now() - Date.parse(`${row.created_at.replace(' ', 'T')}Z`)) / 1000)), untukStaf: Boolean(row.staff) }, 'balasan terkirim');
         }
+    }
+
+    deliveryAttemptsOf(id) {
+        return this.deliveryAttempts.get(id) ?? 0;
+    }
+
+    #countDeliveryFailure(id) {
+        const attempts = (this.deliveryAttempts.get(id) ?? 0) + 1;
+        this.deliveryAttempts.delete(id);
+        this.deliveryAttempts.set(id, attempts);
+        while (this.deliveryAttempts.size > 500) this.deliveryAttempts.delete(this.deliveryAttempts.keys().next().value);
+
+        return attempts;
     }
 
     async sendNotice(sessionKey, transport, jid, text, deliveryId = null) {

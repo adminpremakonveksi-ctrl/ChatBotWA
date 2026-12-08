@@ -1,6 +1,8 @@
 import { config } from '../config.js';
 import { all, db, get, getSetting, now, run, setSetting } from '../db.js';
+import { addressKind, describeError } from '../error-detail.js';
 import { logger } from '../logger.js';
+import { socketAlive } from '../send-probe.js';
 import { findProduct, normalise } from './classify-rules.js';
 import { productKeys } from './products.js';
 
@@ -48,9 +50,25 @@ export function catalogOwner(socket = null) {
 }
 
 const TEST_TIMEOUT_MS = 25000;
+export const CATALOG_QUERY_TIMEOUT_MS = 120000;
 const LINK_PHONE = /wa\.me\/c\/(\d{8,15})/;
+const SOURCE_LABEL = { pengaturan: 'konfigurasi', 'link katalog toko': 'link katalog', 'nomor bot': 'nomor bot' };
 
 export const phoneFromLink = (url) => String(url ?? '').match(LINK_PHONE)?.[1] ?? null;
+
+export const catalogSourceLabel = (source) => SOURCE_LABEL[source] ?? (source || null);
+
+export const catalogNumberEnding = (value) => {
+    const digits = String(value ?? '').replace(/\D/g, '');
+
+    return digits ? digits.slice(-4) : null;
+};
+
+export const catalogFailureFields = (error) => {
+    const context = error?.katalog ?? {};
+
+    return { rincian: context.rincian ?? describeError(error), ...context };
+};
 
 const withTimeout = (promise, ms) => {
     let timer;
@@ -69,6 +87,7 @@ export async function testCatalog(socket, { phone = null, timeoutMs = TEST_TIMEO
     }
 
     const owner = phone ? { phone, source: 'link yang diuji' } : catalogOwner(socket);
+    const startedAt = Date.now();
 
     try {
         const result = await withTimeout(socket.getCatalog({ jid: `${owner.phone}@s.whatsapp.net`, limit: 5 }), timeoutMs);
@@ -80,14 +99,16 @@ export async function testCatalog(socket, { phone = null, timeoutMs = TEST_TIMEO
 
         return verdict(true, 'ok', owner, `Katalog +${owner.phone} bisa dibaca.`, '', { count: products.length, more: Boolean(result.nextPageCursor), sample: products.slice(0, 3).map((p) => String(p.name ?? '')) });
     } catch (error) {
+        const detail = { rincian: describeError(error), batasWaktuMs: timeoutMs, lamaMenungguMs: Math.max(0, Date.now() - startedAt) };
+
         if (/timed? ?out/i.test(error.message)) {
-            return verdict(false, 'timeout', owner, `WhatsApp tidak menjawab dalam ${Math.round(timeoutMs / 1000)} detik untuk +${owner.phone}.`, 'Ini belum membuktikan katalog kosong. Penyebab yang biasa: nomor itu bukan WhatsApp Business atau belum punya katalog, atau WhatsApp sedang lambat. Coba lagi sebentar lagi. Kalau toko punya katalog di nomor lain, tempel link katalognya (wa.me/c/nomor) di kolom Katalog umum.');
+            return verdict(false, 'timeout', owner, `WhatsApp tidak menjawab dalam ${Math.round(timeoutMs / 1000)} detik untuk +${owner.phone}.`, 'Ini belum membuktikan katalog kosong. Penyebab yang biasa: nomor itu bukan WhatsApp Business atau belum punya katalog, atau WhatsApp sedang lambat. Coba lagi sebentar lagi. Kalau toko punya katalog di nomor lain, tempel link katalognya (wa.me/c/nomor) di kolom Katalog umum.', detail);
         }
         if (/404|not.?found|item-not-found|bad-request|forbidden|40[13]/i.test(error.message)) {
-            return verdict(false, 'tidak_ada_katalog', owner, `Nomor +${owner.phone} tidak punya katalog WhatsApp Business yang bisa dibaca (${error.message}).`, 'Pastikan nomornya memakai WhatsApp Business dan katalognya dibuat. Kalau katalog ada di nomor lain, tempel link katalog toko (wa.me/c/nomor).');
+            return verdict(false, 'tidak_ada_katalog', owner, `Nomor +${owner.phone} tidak punya katalog WhatsApp Business yang bisa dibaca (${error.message}).`, 'Pastikan nomornya memakai WhatsApp Business dan katalognya dibuat. Kalau katalog ada di nomor lain, tempel link katalog toko (wa.me/c/nomor).', detail);
         }
 
-        return verdict(false, 'lainnya', owner, `Katalog +${owner.phone} gagal dibaca: ${error.message}`, 'Coba lagi. Kalau berulang, tekan "Salin teks" pada peringatan dan kirim ke developer.');
+        return verdict(false, 'lainnya', owner, `Katalog +${owner.phone} gagal dibaca: ${error.message}`, 'Coba lagi. Kalau berulang, tekan "Salin teks" pada peringatan dan kirim ke developer.', detail);
     }
 }
 
@@ -96,13 +117,14 @@ export async function syncCatalog(socket, { isCurrent = () => true } = {}) {
 
     const owner = catalogOwner(socket);
     const jid = `${owner.phone}@s.whatsapp.net`;
+    const startedAt = Date.now();
 
     const items = [];
     let cursor;
 
     try {
         for (let page = 0; page < 20; page++) {
-            const { products, nextPageCursor } = await socket.getCatalog({ jid, limit: 50, cursor });
+            const { products, nextPageCursor } = await withTimeout(socket.getCatalog({ jid, limit: 50, cursor }), CATALOG_QUERY_TIMEOUT_MS);
 
             items.push(...products.filter((p) => !p.isHidden));
 
@@ -110,13 +132,25 @@ export async function syncCatalog(socket, { isCurrent = () => true } = {}) {
             cursor = nextPageCursor;
         }
     } catch (error) {
-        const guidance = /timed? ?out/i.test(error.message)
+        const timedOut = /timed? ?out/i.test(error.message);
+        const guidance = timedOut
             ? 'Permintaan katalog melewati batas waktu. Katalog terakhir tetap dipakai; timeout tidak membuktikan katalog kosong atau akun bukan WhatsApp Business.'
             : 'Periksa nomor pemilik katalog di Media > Katalog WhatsApp Business dan detail error.';
         throw Object.assign(new Error(
-            `Katalog nomor +${owner.phone} (${owner.source}) tidak terbaca: ${error.message}. ` +
+            `Katalog nomor berakhiran ${catalogNumberEnding(owner.phone) ?? '-'} (${owner.source}) tidak terbaca: ${error.message}. ` +
             guidance,
-        ), { noLinkTimeout: owner.source === 'nomor bot' && /timed? ?out/i.test(error.message) });
+        ), {
+            noLinkTimeout: owner.source === 'nomor bot' && timedOut,
+            katalog: {
+                rincian: describeError(error),
+                jidAkhir: catalogNumberEnding(owner.phone),
+                jenisAlamat: addressKind(jid),
+                sumberNomor: catalogSourceLabel(owner.source),
+                batasWaktuMs: CATALOG_QUERY_TIMEOUT_MS,
+                lamaMenungguMs: Math.max(0, Date.now() - startedAt),
+                tersambung: socketAlive(socket),
+            },
+        });
     }
 
     const stamp = now();

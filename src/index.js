@@ -7,7 +7,7 @@ import express from 'express';
 
 import { Bot } from './bot/bot.js';
 import { aiProvider } from './bot/classify.js';
-import { catalogStatus, phoneFromLink, setItemProduct } from './bot/catalog.js';
+import { catalogFailureFields, catalogStatus, phoneFromLink, setItemProduct } from './bot/catalog.js';
 import { media } from './bot/media.js';
 import { createProduct, deleteProduct, listProducts, productKeywords, productName, updateProduct } from './bot/products.js';
 import { listTemplates, render, resetTemplate, updateTemplate } from './bot/replies.js';
@@ -15,6 +15,7 @@ import { describeHours, holidayOn, isBotActive, localClock, nextChange } from '.
 import { resetSimulation, simulate } from './bot/simulator.js';
 import { analytics, confirmStats, handoverReasons, listConversations, loadConversation, markHandover, messagesOf, resetConversation, stats } from './bot/store.js';
 import { handoverShort, handoverText } from './bot/handover-reasons.js';
+import { pendingDeliveries } from './delivery.js';
 
 const handoverFields = (row) => (row.step === 'handed_over'
     ? { handover_text: handoverText(row.handover_reason, row.handed_over_at), handover_short: handoverShort(row.handover_reason) }
@@ -356,10 +357,13 @@ app.get('/conversations/:session/:jid', wrap(async (req, res) => {
     const { session, jid } = req.params;
 
     const conversation = loadConversation(session, jid);
+    const pending = new Set(pendingDeliveries(session, jid).map((row) => row.id));
 
     res.json({
         conversation: { ...conversation, ...handoverFields(conversation) },
-        messages: messagesOf(session, jid),
+        messages: messagesOf(session, jid).map(({ wa_message_id, ...message }) => (
+            message.direction === 'out' ? { ...message, terkirim: !pending.has(wa_message_id) } : message
+        )),
         brief: handoverBrief(conversation),
     });
 }));
@@ -425,7 +429,7 @@ app.post('/catalog/test', wrap(async (req, res) => {
         : { ok: false, reason: 'belum_tersambung', phone: null, source: null, message: 'Belum ada nomor WhatsApp yang didaftarkan.', advice: 'Tambahkan nomor dan scan QR di kartu WhatsApp, lalu coba lagi.' };
     const synced = result.ok
         ? await session.syncCatalog().catch((error) => {
-            quietError(logger, { kind: 'sinkron-setelah-tes-katalog', error, message: 'katalog gagal dibaca setelah tes koneksi berhasil' });
+            quietError(logger, { kind: 'sinkron-setelah-tes-katalog', error, message: 'katalog gagal dibaca setelah tes koneksi berhasil', detail: catalogFailureFields(error) });
 
             return null;
         })

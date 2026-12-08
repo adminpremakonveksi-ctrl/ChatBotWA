@@ -1,7 +1,7 @@
 import { BufferJSON, proto } from 'baileys';
 
 import { all, get, now, run } from './db.js';
-import { conversationJid } from './lid.js';
+import { conversationJid, isLid, isPn, userOf } from './lid.js';
 
 const sameConversation = (jid, key) => !key?.remoteJid || Boolean(jid && conversationJid(jid) === conversationJid(key.remoteJid));
 
@@ -15,6 +15,60 @@ export const pendingDeliveries = (sessionKey, jid = null) => all(
     `SELECT rowid AS sequence, * FROM outgoing_queue WHERE session_key = ? ${jid ? 'AND jid = ?' : ''} ORDER BY rowid`,
     jid ? [sessionKey, jid] : [sessionKey],
 ).map((row) => ({ ...row, action: JSON.parse(row.action) }));
+
+export const addressOf = (jid) => {
+    const text = String(jid ?? '');
+    const jenisAlamat = isLid(text) ? 'lid' : isPn(text) ? 'pn' : text.endsWith('@g.us') ? 'grup' : 'lain';
+
+    return { nomor: jenisAlamat === 'pn' ? userOf(text) : null, jenisAlamat };
+};
+
+export function queueAge(sessionKey, jid = null) {
+    const rows = pendingDeliveries(sessionKey, jid);
+    if (!rows.length) return { rows: 0, oldestSeconds: null };
+    const oldest = Date.parse(`${String(rows[0].created_at).replace(' ', 'T')}Z`);
+
+    return { rows: rows.length, oldestSeconds: Number.isNaN(oldest) ? null : Math.max(0, Math.round((Date.now() - oldest) / 1000)) };
+}
+
+export function flushFailureFields(sessionKey, error = null) {
+    const detail = error?.antrean ?? null;
+    if (detail) {
+        return {
+            jid: detail.jid ?? null,
+            jenisAlamat: detail.jenisAlamat ?? null,
+            barisTertunda: detail.barisTertunda ?? null,
+            umurTertuaDetik: detail.umurTertuaDetik ?? null,
+            percobaan: detail.percobaan ?? null,
+        };
+    }
+    const rows = pendingDeliveries(sessionKey);
+    if (!rows.length) return { jid: null, jenisAlamat: null, barisTertunda: 0, umurTertuaDetik: null, percobaan: null };
+    const alamat = addressOf(rows[0].jid);
+
+    return {
+        jid: alamat.nomor ?? userOf(rows[0].jid),
+        jenisAlamat: alamat.jenisAlamat,
+        barisTertunda: rows.length,
+        umurTertuaDetik: queueAge(sessionKey).oldestSeconds,
+        percobaan: null,
+    };
+}
+
+export function noteDeliveryFailure(sessionKey, jid, error, extra = {}) {
+    if (!error || typeof error !== 'object' || error.antrean) return error;
+    const alamat = addressOf(jid);
+    const queue = queueAge(sessionKey, jid);
+    error.antrean = {
+        jid: alamat.nomor ?? userOf(jid),
+        jenisAlamat: alamat.jenisAlamat,
+        barisTertunda: queue.rows,
+        umurTertuaDetik: queue.oldestSeconds,
+        ...extra,
+    };
+
+    return error;
+}
 
 export const completeDelivery = (id) => run('DELETE FROM outgoing_queue WHERE id = ?', [id]);
 export const cancelDeliveries = (sessionKey, jid) => run('DELETE FROM outgoing_queue WHERE session_key = ? AND jid = ? AND staff = 0', [sessionKey, jid]);

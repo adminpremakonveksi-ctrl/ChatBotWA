@@ -132,13 +132,19 @@ test('the errors that really appeared on client PCs (a month of logs) all have a
     for (const message of seen) assert.equal(guideOf(message).known, true, message);
 });
 
+const shown = (value, detail = {}) => (typeof value === 'function' ? value(detail) : value);
+
 test('every guide says whether to act, what it means and what to do, in steps a person can follow', () => {
     for (const g of GUIDE) {
         const name = String(g.match);
         assert.ok(LEVELS.includes(g.level), `${name}: level`);
-        assert.ok(g.meaning.length > 15 && g.todo.length > 5, `${name}: meaning and todo`);
-        assert.doesNotMatch(`${g.meaning} ${g.todo}`, /undefined|\[object/, `${name}: template slip`);
-        if (g.level === 'tindak') assert.match(g.todo, /1\)/, `${name}: a "tindak" guide lists steps`);
+        for (const detail of [{}, { quiet: false, rincian: { pesan: 'bad-request', operasi: { kirim: 'pesan' } } }, { perangkat: [], perangkatNol: [] }]) {
+            const meaning = shown(g.meaning, detail);
+            const todo = shown(g.todo, detail);
+            assert.ok(meaning.length > 15 && todo.length > 5, `${name}: meaning and todo`);
+            assert.doesNotMatch(`${meaning} ${todo}`, /undefined|\[object/, `${name}: template slip`);
+            if (g.level === 'tindak') assert.match(todo, /1\)/, `${name}: a "tindak" guide lists steps`);
+        }
     }
     assert.ok(LEVELS.includes(FALLBACK.level) && /Salin teks/.test(FALLBACK.todo), 'the fallback still tells what to do');
 });

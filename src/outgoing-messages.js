@@ -48,6 +48,28 @@ export class OutgoingMessages {
         });
     }
 
+    async sendMainDevice(socket, jid, message, messageId, canSend, participant) {
+        if (!message || typeof socket.relayMessage !== 'function') return null;
+        const key = { id: messageId, remoteJid: jid, fromMe: true };
+
+        return this.context.run({ key, canSend, prepared: false }, async () => {
+            if (!canSend()) return null;
+            try {
+                await socket.relayMessage(jid, message, {
+                    messageId,
+                    useUserDevicesCache: false,
+                    participant: { jid: participant, count: 0 },
+                });
+            } catch (error) {
+                if (error.code !== 'DELIVERY_CANCELLED') throw error;
+
+                return null;
+            }
+
+            return { key, message };
+        });
+    }
+
     async send(socket, jid, content, messageId, canSend) {
         const key = { id: messageId, remoteJid: jid, fromMe: true };
         const prepared = preparedRetryMessage(this.sessionKey, key);

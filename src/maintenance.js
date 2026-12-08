@@ -12,6 +12,7 @@ import { loadAiSettings } from './ai-settings.js';
 import { loadSettings } from './settings.js';
 import { config } from './config.js';
 import { db, getSetting, now, run, setSetting } from './db.js';
+import { describeError } from './error-detail.js';
 import { logger } from './logger.js';
 import { pruneRetryMessages } from './delivery.js';
 import { cleanOldLogs } from './log-retention.js';
@@ -252,7 +253,7 @@ export function startMaintenance({ manager, bot }) {
                 setSetting(`job:${job.name}`, today);
                 log.info({ job: job.name, result }, 'tugas harian selesai');
             } catch (error) {
-                log.warn({ job: job.name, err: error.message }, 'tugas harian gagal, dicoba lagi nanti');
+                log.warn({ job: job.name, err: error.message, rincian: describeError(error) }, 'tugas harian gagal, dicoba lagi nanti');
             } finally {
                 running.delete(job.name);
             }

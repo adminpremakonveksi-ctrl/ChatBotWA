@@ -5,17 +5,28 @@ const guideByMeaning = (meaning) => GUIDE.find((g) => g.meaning === meaning);
 
 const MERGE_WITHIN_MINUTES = 10;
 const MAX_GROUPS = 60;
+const LEVEL_RANK = { tindak: 0, cek: 1, info: 2 };
 
 const clip = (value, max) => String(value ?? '').slice(0, max);
+
+const rank = (level) => LEVEL_RANK[level] ?? LEVEL_RANK.info;
 
 export function saveError(entry) {
     const message = clip(entry.message, 300);
     const recent = get(
-        `SELECT id FROM error_log WHERE message = ? AND last_at >= datetime('now', ?) ORDER BY id DESC LIMIT 1`,
+        `SELECT id, guide_level FROM error_log WHERE message = ? AND last_at >= datetime('now', ?) ORDER BY id DESC LIMIT 1`,
         [message, `-${MERGE_WITHIN_MINUTES} minutes`],
     );
 
     if (recent) {
+        if (rank(entry.guide?.level) < rank(recent.guide_level)) {
+            run(
+                `UPDATE error_log SET count = count + 1, last_at = ?, meaning = ?, todo = ?, guide_level = ?, known = ?, code = ? WHERE id = ?`,
+                [now(), clip(entry.guide?.meaning, 600), clip(entry.guide?.todo, 900), entry.guide?.level ?? 'cek', entry.guide?.known ? 1 : 0, clip(entry.code ?? '?', 40), recent.id],
+            );
+
+            return;
+        }
         run('UPDATE error_log SET count = count + 1, last_at = ? WHERE id = ?', [now(), recent.id]);
 
         return;

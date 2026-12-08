@@ -279,7 +279,7 @@ export function listConversations(since) {
 
 export function messagesOf(sessionKey, jid, limit = 200) {
     return all(
-        `SELECT direction, text, intent, created_at FROM message_log
+        `SELECT direction, text, intent, created_at, wa_message_id FROM message_log
          WHERE session_key = ? AND jid = ? AND direction NOT IN ('step', 'confirm') ORDER BY id DESC LIMIT ?`,
         [sessionKey, jid, limit],
     ).reverse();
