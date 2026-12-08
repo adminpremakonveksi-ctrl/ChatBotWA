@@ -14,6 +14,7 @@ import { config } from './config.js';
 import { db, getSetting, now, run, setSetting } from './db.js';
 import { logger } from './logger.js';
 import { pruneRetryMessages } from './delivery.js';
+import { cleanOldLogs } from './log-retention.js';
 
 
 const log = logger.child({ part: 'maintenance' });
@@ -220,12 +221,17 @@ export async function recap({ manager, bot }) {
 }
 
 
-export function startMaintenance({ manager, bot }) {
-    const jobs = [
+export function dailyJobs({ manager, bot }) {
+    return [
         { name: 'backup', at: () => config.maintenance.backupAt, run: () => backup().then((r) => `${r.file} (${r.removed} lama dihapus)`) },
         { name: 'prune', at: () => config.maintenance.backupAt, run: async () => { pruneRetryMessages(); run(`DELETE FROM ai_usage_daily WHERE date < date('now', '-90 days')`); return JSON.stringify({ ...prune(config.maintenance.logKeepDays), aktivitas: pruneActivity(config.maintenance.logKeepDays), error: pruneErrors(14) }); } },
+        { name: 'logs', at: () => '00:00', run: async () => JSON.stringify(cleanOldLogs()) },
         { name: 'recap', at: () => config.recap.at, skipSunday: true, run: () => recap({ manager, bot }) },
     ];
+}
+
+export function startMaintenance({ manager, bot }) {
+    const jobs = dailyJobs({ manager, bot });
 
     const running = new Set();
 

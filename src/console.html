@@ -920,6 +920,8 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
             <div class="inline"><input class="f" type="number" name="handoverHours" min="1" max="168" style="width:90px" required><span>jam</span></div>
             <label>Lama menunggu jawaban lanjutan<small>Mis. list ukuran yang baru dikirim beberapa hari setelah size chart. Selama ini chat tidak ditutup; lewat dari ini pelanggan disapa dari awal lagi.</small></label>
             <div class="inline"><input class="f" type="number" name="detailWaitDays" min="1" max="60" style="width:90px" required><span>hari</span></div>
+            <label>Lama simpan log<small>Log yang lebih tua dari ini dihapus supaya folder log tidak membengkak. Untuk diagnosis, kirim log ke developer paling lambat 2 hari setelah masalah muncul; lewat dari itu buktinya sudah hilang.</small></label>
+            <div class="inline"><input class="f" type="number" name="logRetentionHours" min="12" max="720" style="width:90px" required><span>jam</span></div>
             <label>Mode libur<small>Tanggal bot berjaga 24 jam (mis. Lebaran, cuti bersama). Satu baris per libur.</small></label>
             <div><textarea class="f" name="holidays" rows="3" placeholder="2027-03-08 - 2027-03-14 Lebaran&#10;2026-12-25 Natal"></textarea><div class="small muted" id="holidayHint" style="margin-top:4px">Format: tanggal-mulai - tanggal-selesai keterangan. Satu hari cukup satu tanggal.</div></div>
             <label>Pesan otomatis<small>Sapaan, pemberitahuan CS, dan petunjuk size chart.</small></label>
@@ -2605,7 +2607,7 @@ async function loadPengaturan() {
   $$('#backupSuggest [data-dir]').forEach((b) => b.onclick = () => { $('#backupForm [name=backupDir]').value = b.dataset.dir; });
   if (!settingsLoaded || !document.activeElement?.closest('form')) {
     const set = (form, name, v) => { const el = $(`${form} [name=${name}]`); if (el) el.value = v ?? ''; };
-    for (const n of ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays']) set('#settingsForm', n, values[n]);
+    for (const n of ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays', 'logRetentionHours']) set('#settingsForm', n, values[n]);
     set('#settingsForm', 'holidays', (values.holidays || []).map((h) => `${h.from}${h.to !== h.from ? ' - ' + h.to : ''}${h.label ? ' ' + h.label : ''}`).join('\n'));
     $('#settingsForm [name=autoUpdate]').checked = values.autoUpdate !== false;
     set('#recapForm', 'recapTo', (values.recapTo || []).map((n) => '0' + n.slice(2)).join(', '));
@@ -2644,7 +2646,7 @@ async function saveForm(form, fields) {
   catch (err) { toast('Belum tersimpan: ' + err.message); }
   finally { btn.disabled = false; }
 }
-$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays', 'holidays', 'autoUpdate']); };
+$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays', 'logRetentionHours', 'holidays', 'autoUpdate']); };
 $('#recapForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['recapTo', 'recapAt', 'alertsOn']); };
 $('#backupForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['backupDir']); };
 $('#autoForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['autoMessages']); };

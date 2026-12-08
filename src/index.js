@@ -106,7 +106,7 @@ app.get('/activity', wrap(async (req, res) => {
 }));
 
 app.get('/logs/tail', wrap(async (req, res) => {
-    const file = path.join(root, 'logs', 'bot.log');
+    const file = path.join(config.logsDir, 'bot.log');
     const lines = Math.min(Number(req.query.lines) || 300, 2000);
 
     if (!fs.existsSync(file)) return res.json({ file: 'logs/bot.log', exists: false, lines: [] });

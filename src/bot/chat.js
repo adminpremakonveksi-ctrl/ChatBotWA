@@ -802,7 +802,10 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
         );
     } catch (error) {
         const retryable = !error.refused && /timeout|timed? ?out|abort|fetch failed|econn|enotfound|connection closed|\b429\b|\b402\b|\b5\d{2}\b|overload|temporarily unavailable/i.test(error.message);
-        logger.error({ quiet: retryable, err: error.message, reply: error.reply }, 'AI gagal membalas: bot diam untuk pesan ini');
+        const othersQueued = actions.length > 0;
+        logger.error({ quiet: retryable, err: error.message, reply: error.reply, balasanLain: othersQueued }, othersQueued
+            ? 'AI gagal membalas: balasan lain pada giliran ini tetap dikirim'
+            : 'AI gagal membalas: bot diam untuk pesan ini');
         recordAi({ who: input.who, message: input.text, reply: error.reply ?? '', problem: error.message, outcome: error.refused ? 'diam' : 'error' });
 
         return { actions, patch, silent: error.message, retryable };

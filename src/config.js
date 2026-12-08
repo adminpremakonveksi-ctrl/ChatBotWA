@@ -31,6 +31,9 @@ export const config = {
     mediaDir: process.env.MEDIA_DIR
         ? path.resolve(process.env.MEDIA_DIR)
         : path.join(root, 'media'),
+    logsDir: process.env.LOGS_DIR
+        ? path.resolve(process.env.LOGS_DIR)
+        : path.join(root, 'logs'),
 
     printQrInTerminal: text('PRINT_QR', 'true') !== 'false',
     allowGroups: text('ALLOW_GROUPS') === 'true',
@@ -68,6 +71,7 @@ export const config = {
         backupAt: text('BACKUP_AT', '03:00'),
         backupKeepDays: number('BACKUP_KEEP_DAYS', 14),
         logKeepDays: number('LOG_KEEP_DAYS', 90),
+        logRetentionHours: number('LOG_RETENTION_HOURS', 48),
     },
 
     recap: {

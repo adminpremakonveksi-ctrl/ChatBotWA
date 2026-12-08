@@ -166,6 +166,15 @@ const FIELDS = {
         },
     },
     backupDir: { validate: folder, get: () => config.maintenance.backupDir, set: (v) => (config.maintenance.backupDir = v) },
+    logRetentionHours: {
+        validate: (v) => {
+            const hours = Number(v);
+            if (!Number.isInteger(hours) || hours < 12 || hours > 720) fail('Lama simpan log: 12-720 jam');
+            return hours;
+        },
+        get: () => config.maintenance.logRetentionHours,
+        set: (v) => (config.maintenance.logRetentionHours = v),
+    },
     autoMessages: {
         validate: (v) => {
             const text = String(v ?? '').replace(/\r\n/g, '\n');
