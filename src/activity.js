@@ -39,9 +39,17 @@ export function pruneActivity(days) {
     return run(`DELETE FROM activity_log WHERE at < datetime('now', ?)`, [`-${Number(days)} days`]).changes;
 }
 
+const aiKeyWords = (body, change) => {
+    if (body?.aiKey1 === undefined) return '';
+    const old = change?.key?.lama ?? null;
+    const next = change?.key?.baru ?? null;
+
+    return `, kunci API lama ••••${old ?? 'tidak ada'} baru ••••${next ?? 'tidak ada'}`;
+};
+
 const ROUTES = [
     [/^PUT \/settings$/, (b) => `Mengubah Pengaturan (${Object.keys(b ?? {}).join(', ')})`],
-    [/^PUT \/ai$/, (b) => `Mengubah pengaturan AI (${Object.keys(b ?? {}).filter((k) => k !== 'key').concat(b?.key !== undefined ? ['kunci API'] : []).join(', ')})`],
+    [/^PUT \/ai$/, (b, m, change) => `Mengubah pengaturan AI (${Object.keys(b ?? {}).filter((k) => k !== 'aiKey1' && k !== 'key').concat(b?.aiKey1 !== undefined ? ['kunci API'] : b?.key !== undefined ? ['kunci API'] : []).join(', ')})${aiKeyWords(b, change)}`],
     [/^POST \/ai\/test$/, () => 'Tes koneksi AI'],
     [/^PUT \/templates\/([\w-]+)$/, (b, m) => `Mengubah template ${m[1]}`],
     [/^DELETE \/templates\/([\w-]+)$/, (b, m) => `Mengembalikan template ${m[1]} ke naskah asli`],
@@ -80,12 +88,12 @@ const ROUTES = [
     [/^POST \/recap\/test$/, () => 'Kirim rekap uji'],
 ];
 
-export function describeRequest(method, path, body) {
+export function describeRequest(method, path, body, change = null) {
     const line = `${method} ${path.split('?')[0]}`;
 
     for (const [pattern, describe] of ROUTES) {
         const match = line.match(pattern);
-        if (match) return describe(body, match);
+        if (match) return describe(body, match, change);
     }
 
     return line;

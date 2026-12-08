@@ -1,6 +1,7 @@
 import { getProduct, hasCatalog, productKeywords, productName, productQuestions } from './products.js';
 import { textVersions } from './patterns.js';
 import { config } from '../config.js';
+import { now as stampNow } from '../db.js';
 import { normalise } from '../text.js';
 import { wordMap, wordSet } from './words.js';
 import { fillText, replies } from './replies.js';
@@ -481,7 +482,9 @@ export function decide(conversation, classified, media, { random = Math.random }
                     patch.step = 'awaiting_product';
                     if (answerFaqs() && r.product) productFlow(r.product);
                 } else if (['greeting', 'ack', 'other'].includes(r.intent)) {
+                    say(replies.withIdentity(replies.greetUnknown()));
                     patch.step = 'awaiting_intro';
+                    patch.introduced_at = stampNow();
                     remember('product', r.product);
                     remember('quantity', r.quantity);
                 } else {

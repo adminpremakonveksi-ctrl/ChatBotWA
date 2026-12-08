@@ -6,7 +6,7 @@ import { logger } from '../logger.js';
 import { dropGreeting } from './ai-text.js';
 import { allowAiCall } from './classify.js';
 import { ollamaEnabled, ollamaJson } from './classify-ollama.js';
-import { classifyWithRules } from './classify-rules.js';
+import { classifyWithRules, findIntroduction } from './classify-rules.js';
 import { cleanName } from './intents.js';
 import { knowledgeParts } from './knowledge.js';
 import { relevanceQuery } from './relevance.js';
@@ -17,6 +17,9 @@ import { replies } from './replies.js';
 import { wordSet } from './words.js';
 import { isSizeQuestion, sizeChartActions } from './media-plan.js';
 import { promotionKnowledge } from './promotions.js';
+import { minutesSince } from './handover-reasons.js';
+import { confirmTopic } from './confirm-topic.js';
+import { recordConfirm } from './store.js';
 
 
 export const DEFAULT_CHAT_PROMPT = `Kamu {bot}, asisten WhatsApp Prema Konveksi (konveksi di Purworejo). Tugasmu menjawab info dan mengumpulkan kebutuhan pelanggan selama CS {cs} belum online. Kamu bukan sales closer: penawaran dan closing oleh CS.
@@ -37,6 +40,28 @@ const REASON_TEXT = {
     pesanan_lengkap: 'data pesanan lengkap',
     tidak_bisa_bantu: 'bot tidak bisa membantu',
     lainnya: 'diserahkan oleh AI',
+};
+
+const CONFIRM_TIMEOUT_MINUTES = 15;
+const CONFIRM_REPEAT_MINUTES = 30;
+const RETYPE_WINDOW_MINUTES = 10;
+
+const CLARIFY_KINDS = {
+    'pelanggan hanya memanggil': 'pelanggan hanya memanggil',
+    'hanya potongan kata': 'pesan hanya potongan kata',
+};
+
+export const clarifyKind = (reason, rules = {}) => {
+    if (rules.intent === 'product_unknown' || rules.guessed) return 'produk tidak dikenal';
+
+    return CLARIFY_KINDS[reason] ?? 'maksud tidak jelas';
+};
+
+const introReason = (first, autoGreeted, returning) => {
+    if (returning) return 'chat kembali ke bot';
+    if (autoGreeted) return 'sapaan otomatis WhatsApp Business';
+
+    return 'chat baru';
 };
 
 const schema = () =>
@@ -163,6 +188,7 @@ function systemPrompt(order, knowledge, { greeted = false } = {}) {
 
 CARA MEMBALAS:
 - Jawab semua yang ditanyakan, lalu tanyakan SATU hal pertama di "Belum dijawab" pada PESANAN. Jangan menanyakan hal di luar daftar itu, dan jangan mengulang pertanyaan atau kalimat sebelumnya. Kalau data punya pilihan, tawarkan pilihannya.
+- Tidak yakin maksud pelanggan atau produknya mirip beberapa: tanyakan satu pertanyaan jelas, jangan menebak. Serahkan ke CS hanya bila memang butuh CS, dengan alasan yang pasti.
 - Pelanggan bilang datanya menyusul: terima, lanjut ke hal berikutnya. Jangan bilang data lengkap atau diteruskan ke CS selama masih ada yang belum dijawab; sebut yang ditunggu.
 - Hanya "oke" atau terima kasih: balas singkat tanpa pertanyaan baru. Menyapa lagi di tengah obrolan: balas sapaannya, lalu tanya apakah mau melanjutkan yang tadi (sebut produknya).${greetedNote}
 - Pelanggan mengirim gambar/file: ucapkan terima kasih, akan dilihat CS; jangan menebak isinya.
@@ -187,7 +213,7 @@ ISI JSON:
 - serahkan_cs: true bila pelanggan minta orang/admin, komplain, minta penawaran final, closing atau bayar, nego/diskon/bonus/keringanan DP, minta produk atau model yang tidak ada di data, perubahan setelah ACC, deadline khusus, status pesanan, atau kamu tidak tahu dan keputusannya tidak ada di data. Selain itu false.
 - alasan: "" atau minta_cs, keluhan, pesanan_lengkap, tidak_bisa_bantu, lainnya.
 - catatan_cs: ringkasan kebutuhan pelanggan untuk CS (boleh kosong).
-- nama_pelanggan: bila disebutkan. produk: kode produk yang dibahas, atau kosong.
+- nama_pelanggan: hanya dari perkenalan pelanggan sendiri ("nama saya X", "saya X"); jangan ambil kata lain; kosong kalau ragu. produk: kode produk, atau kosong.
 - terjawab: setiap kali pesan ini menjawab hal di PESANAN, juga jawaban pendek: [{"hal": kata persis dari daftar, "isi": ringkas}]. "menyusul" bila ditunda, "dikirim" bila pelanggan kirim file. Contoh: daftar "jumlah, warna", pesan "40 pcs navy" -> [{"hal":"jumlah","isi":"40 pcs"},{"hal":"warna","isi":"navy"}].
 
 PESANAN YANG SEDANG DIBAHAS:
@@ -423,18 +449,67 @@ async function answerWith(input, shopData, { media, fetchImpl }) {
 
 const nameWords = (value) => String(value ?? '').toLowerCase().split(/[\s.]+/).filter(Boolean);
 
-export function trustedName(candidate, { texts = [], origin = null } = {}) {
+export const NAME_QUESTION = /dengan\s+kak(ak)?\s+\*?siapa|siapa\s+nama|boleh\s+tahu\s+(dengan\s+)?(kak(ak)?\s+\*?siapa|nama)|atas\s+nama\s+siapa/i;
+
+const CALL_ONLY = /^(kak(?:ak)?|min|admin|p|halo|hallo|hai|hi|assalamualaikum|salam|ok|oke|okay|siap|makasih|terima kasih|thanks)[\s!.?]*$/i;
+
+const CALL_WORD = /^(?:kak+|kakak|minn?|mimin|admin|adm|cs|p|gan|mas|mbak|pak|bu)[\s!.?]*$/i;
+
+const pendingQuestion = (conv) => Boolean(readOrder(conv).ditanya);
+
+const YES_ANSWER = /^(?:ya+|iya+|yup|yaps|boleh|mau|oke|ok|okey|okay|lanjut(?:kan)?|silakan|silahkan|tolong|teruskan|gas|siap|baik|setuju|bisa|betul|benar)(?:[\s,!.]+(?:kak|kakak|min|admin|cs|ya|saja|dong|deh|sih|nih|teruskan|lanjut))*[\s!.?]*$/i;
+const NO_ANSWER = /^(?:tidak|nggak|ngga|gak|enggak|ga|batal|jangan|gausah|tidak(?: usah| perlu)?|nggak(?: usah| perlu)?|gak(?: usah| perlu)?|ga(?: usah| perlu)?)(?:[\s,!.]+(?:kak|kakak|min|admin|cs|ya|saja|dong|deh|sih|nih|dulu))*[\s!.?]*$/i;
+const AMBIGUOUS_ANSWER = /^(?:h+m+|e+m+|hah|apa|apaan|berapa|bisa(?: ga| gak| tidak| nggak| ngga)?|terserah|nanti dulu|gimana|maksudnya|kok|apa ya)[\s!.?]*$/i;
+
+export function confirmAnswer(text) {
+    const value = norm(text);
+    if (!value) return null;
+    if (YES_ANSWER.test(value)) return 'yes';
+    if (NO_ANSWER.test(value)) return 'no';
+    if (AMBIGUOUS_ANSWER.test(value)) return 'unclear';
+
+    return 'other';
+}
+
+const bareNameText = (value) => {
+    const text = String(value ?? '').trim();
+    if (!text || text.includes('?') || !/^\p{L}[\p{L}' ]*$/u.test(text)) return false;
+    const words = text.split(/\s+/).filter(Boolean);
+
+    return words.length >= 1 && words.length <= 3;
+};
+
+export function bareNameAnswer(text, history = []) {
+    if (!bareNameText(text)) return null;
+    const lastBotText = [...history].reverse().find((entry) => entry.who === 'bot')?.text ?? '';
+    if (!NAME_QUESTION.test(lastBotText)) return null;
+
+    return cleanName(String(text).trim());
+}
+
+export function introducedName(text) {
+    const found = findIntroduction(String(text ?? '')).name;
+
+    return found ? cleanName(found) : null;
+}
+
+export function trustedName(candidate, { texts = [], history = [], origin = null } = {}) {
     const cleaned = cleanName(candidate);
     if (!cleaned) return null;
 
-    const said = new Set(texts.flatMap(nameWords));
-    const words = nameWords(cleaned);
-    if (!words.every((word) => said.has(word))) return null;
-
     const placeWords = new Set(nameWords(origin));
-    if (placeWords.size && words.every((word) => placeWords.has(word))) return null;
+    if (placeWords.size && nameWords(cleaned).every((word) => placeWords.has(word))) return null;
 
-    return cleaned;
+    const introduced = texts.map(introducedName).filter(Boolean);
+    if (introduced.some((name) => name.toLowerCase() === cleaned.toLowerCase())) return cleaned;
+
+    const raw = String(texts[0] ?? '').trim();
+    const lastBotText = [...history].reverse().find((entry) => entry.who === 'bot')?.text ?? '';
+    if (!bareNameText(raw) || !NAME_QUESTION.test(lastBotText)) return null;
+
+    const bare = cleanName(raw);
+
+    return bare && bare.toLowerCase() === cleaned.toLowerCase() ? cleaned : null;
 }
 
 export function withoutOriginAsName(reply, origin) {
@@ -465,10 +540,12 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     if (conv.step === 'handed_over') return { actions, patch: {}, silent: 'sudah diserahkan ke CS' };
 
     const r = classifyWithRules({ text: input.text, step: conv.step === 'chat' ? 'awaiting_product' : conv.step, hasImage: input.hasImage, hasAudio: input.hasAudio, attachments: input.attachments, usePatterns: false });
-    const name = conv.name ?? (r.name || null);
-    if (!conv.name && r.name) {
-        patch.name = r.name;
+    const introduced = r.name ?? introducedName(input.text) ?? bareNameAnswer(input.text, input.history ?? []);
+    const name = introduced ?? conv.name ?? null;
+    if (introduced && introduced.toLowerCase() !== String(conv.name ?? '').toLowerCase()) {
+        patch.name = introduced;
         if (r.origin) patch.origin = r.origin;
+        if (conv.name) logger.info({ lama: conv.name, baru: introduced }, 'nama pelanggan diperbarui');
     }
 
     if (r.intent === 'human') {
@@ -478,21 +555,201 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
         return { actions, patch };
     }
 
+    const confirmLog = (outcome) => {
+        if (input.sessionKey && input.jid) recordConfirm(input.sessionKey, input.jid, outcome);
+    };
+    const clearConfirm = () => {
+        patch.confirm_cs_since = null;
+        patch.confirm_cs_asks = 0;
+    };
+    const markNeeded = (reason) => {
+        clearConfirm();
+        patch.cs_needed = `${reason || 'perlu CS'} (belum dikonfirmasi)`;
+    };
+    let special = false;
+
+    if (conv.confirm_cs_since && minutesSince(conv.confirm_cs_since) >= CONFIRM_TIMEOUT_MINUTES) {
+        markNeeded(conv.confirm_cs_reason);
+        confirmLog('kedaluwarsa');
+        const waited = Math.round(minutesSince(conv.confirm_cs_since));
+        logger.info(
+            { alasan: conv.confirm_cs_reason, topik: confirmTopic(input.text, conv.confirm_cs_reason), menit: waited },
+            `konfirmasi kedaluwarsa setelah ${waited} menit (topik ${confirmTopic(input.text, conv.confirm_cs_reason)}), chat ditandai perlu dibalas CS`,
+        );
+    } else if (conv.confirm_cs_since) {
+        const answer = confirmAnswer(input.text);
+        if (answer === 'yes') {
+            clearConfirm();
+            patch.cs_needed = null;
+            confirmLog('ya');
+            say(replies.waitForCs());
+            handover(conv.confirm_cs_reason || 'minta bicara dengan CS');
+            logger.info({ alasan: conv.confirm_cs_reason }, 'pelanggan menjawab ya, chat diserahkan ke CS');
+
+            return { actions, patch };
+        }
+        if (answer === 'no') {
+            clearConfirm();
+            patch.cs_needed = null;
+            confirmLog('tidak');
+            logger.info({ alasan: conv.confirm_cs_reason }, 'pelanggan menjawab tidak, bot melanjutkan tanpa serah-terima');
+        } else if (answer === 'unclear') {
+            if (Number(conv.confirm_cs_asks) >= 2) {
+                markNeeded(conv.confirm_cs_reason);
+                confirmLog('kedaluwarsa');
+                logger.info({ alasan: conv.confirm_cs_reason }, 'jawaban belum jelas dua kali, chat ditandai perlu dibalas CS');
+
+                return { actions, patch };
+            }
+            say(replies.confirmCsAgain());
+            patch.confirm_cs_since = stampNow();
+            patch.confirm_cs_asks = 2;
+            confirmLog('ulang');
+            logger.info({ alasan: conv.confirm_cs_reason }, 'jawaban belum jelas, bot menanyakan konfirmasi sekali lagi');
+
+            return { actions, patch };
+        } else {
+            clearConfirm();
+            patch.cs_needed = null;
+            confirmLog('lain');
+            logger.info({ alasan: conv.confirm_cs_reason }, 'pelanggan menulis hal lain, konfirmasi dihapus');
+        }
+    }
+
     const first = conv.step === 'new';
     const returning = !first && conv.introduced_at === null;
-    const quietAfterAuto = first && Boolean(input.autoGreeted) && ['greeting', 'ack'].includes(r.intent);
-    if (first && !input.autoGreeted) say(replies.withIdentity(name ? replies.greetKnown(name) : replies.greetUnknown()));
-    else if (first && !quietAfterAuto) say(replies.introBot());
-    else if (returning) say(replies.reintroBot());
+    const callOnly = CALL_ONLY.test(String(input.text ?? '').trim());
+    const askNameOnce = () => {
+        if (patch.name ?? conv.name) return;
+        if (actions.some((action) => action.type === 'text' && NAME_QUESTION.test(String(action.text ?? '')))) return;
+        if ((input.history ?? []).some((entry) => entry.who === 'bot' && NAME_QUESTION.test(String(entry.text ?? '')))) return;
+        const question = replies.askName();
+        const last = [...actions].reverse().find((action) => action.type === 'text');
+        if (question && last) last.text = `${last.text}\n\n${question}`;
+    };
+    const askConfirm = (reason) => {
+        const text = replies.confirmCs();
+        if (!text) {
+            say(replies.waitForCs());
+            handover(reason);
+            return;
+        }
+        const lastAsk = conv.confirm_cs_asked_at ? minutesSince(conv.confirm_cs_asked_at) : Infinity;
+        if (lastAsk < CONFIRM_REPEAT_MINUTES) {
+            patch.cs_needed = `${reason} (belum dikonfirmasi)`;
+            logger.info({ alasan: reason, topik: confirmTopic(input.text, reason), menitSejakTanya: Math.round(lastAsk) }, 'konfirmasi belum 30 menit, chat ditandai perlu dibalas CS tanpa bertanya lagi');
+            return;
+        }
+        for (let index = actions.length - 1; index >= 0; index--) if (actions[index].type === 'text') actions.splice(index, 1);
+        say(text);
+        patch.confirm_cs_since = stampNow();
+        patch.confirm_cs_reason = reason;
+        patch.confirm_cs_asks = 1;
+        patch.confirm_cs_asked_at = stampNow();
+        patch.cs_needed = null;
+        special = true;
+        confirmLog('tanya');
+        logger.info({ alasan: reason, topik: confirmTopic(input.text, reason) }, `menanyakan konfirmasi serah-terima ke CS (topik ${confirmTopic(input.text, reason)})`);
+    };
+    const clarifyOrOffer = (reason) => {
+        const topic = r.product || norm(input.text).split(' ').slice(0, 3).join(' ') || 'umum';
+        const same = conv.clarify_topic && conv.clarify_topic === topic;
+        const count = same ? Number(conv.clarify_count) || 0 : 0;
+        const text = replies.clarifyIntent();
+        if (count >= 2 || !text) {
+            askConfirm(reason || 'maksud pelanggan belum jelas');
+            return;
+        }
+        for (let index = actions.length - 1; index >= 0; index--) if (actions[index].type === 'text') actions.splice(index, 1);
+        say(text);
+        patch.clarify_count = count + 1;
+        patch.clarify_topic = topic;
+        patch.confirm_cs_since = null;
+        special = true;
+        const kind = clarifyKind(reason, r);
+        logger.info({ alasan: reason, jenis: kind, ke: count + 1 }, `klarifikasi ke-${count + 1} untuk topik ${kind}`);
+    };
+
+    const sayIntro = (text, reason) => {
+        if (!text) return;
+        say(text);
+        logger.info({ alasan: reason, siapa: input.who }, `perkenalan dikirim sebelum jawaban pertama (alasan: ${reason})`);
+    };
+
+    if (first && !input.autoGreeted) sayIntro(replies.withIdentity(name ? replies.greetKnown(name) : replies.greetUnknown()), introReason(first, false, false));
+    else if (first && input.autoGreeted) {
+        const text = String(input.text ?? '').trim();
+        if (!text && !input.hasImage && !input.hasAudio && !(input.attachments ?? []).length) {
+            logger.info({ who: input.who }, 'pesan tanpa teks setelah sapaan otomatis WhatsApp Business, tidak dibalas');
+
+            return { actions, patch: { ...patch, step: 'new' } };
+        }
+        if (callOnly || ['greeting', 'introduction', 'ack'].includes(r.intent)) {
+            sayIntro(replies.withIdentity(name ? replies.greetKnown(name) : replies.greetUnknown()), introReason(first, true, false));
+            patch.introduced_at = stampNow();
+            askNameOnce();
+
+            return { actions, patch };
+        }
+        sayIntro(replies.introBot(), introReason(first, true, false));
+    } else if (returning) sayIntro(replies.reintroBot(), introReason(false, false, true));
     if (actions.some((action) => action.type === 'text')) patch.introduced_at = stampNow();
 
-    if (quietAfterAuto) return { actions, patch: { ...patch, step: 'new' } };
-    if (first && ['greeting', 'introduction', 'ack'].includes(r.intent) && !r.isQuestion) return { actions, patch };
+    if (first && ['greeting', 'introduction', 'ack'].includes(r.intent) && !r.isQuestion) {
+        askNameOnce();
+
+        return { actions, patch };
+    }
+
+    if (!first && CALL_WORD.test(String(input.text ?? '').trim()) && !r.isQuestion) {
+        clarifyOrOffer('pelanggan hanya memanggil');
+
+        return { actions, patch };
+    }
+
+    const attachments = input.attachments ?? [];
+    const textOnly = !String(input.text ?? '').trim();
+    const stickerOnly = attachments.length > 0 && textOnly && attachments.every((a) => a.kind === 'stiker');
+    if (stickerOnly) {
+        logger.info({ who: input.who }, 'stiker pelanggan dicatat, tidak dibalas bot');
+
+        return { actions, patch };
+    }
+
+    const mediaOnly = textOnly && !input.hasAudio && conv.step !== 'awaiting_design' && !pendingQuestion(conv) && (input.hasImage || attachments.length > 0);
+    if (mediaOnly) {
+        const waited = conv.retype_at ? minutesSince(conv.retype_at) : Infinity;
+        if (waited < RETYPE_WINDOW_MINUTES) {
+            logger.info({ who: input.who, menitSejakMinta: Math.round(waited) }, 'pesan belum terbaca, permintaan mengetik ulang sudah dikirim');
+
+            return { actions, patch };
+        }
+        const text = replies.retypeMessage();
+        if (text) {
+            say(text);
+            patch.retype_at = stampNow();
+            logger.info({ who: input.who, jenis: attachments[0]?.kind ?? 'media' }, 'meminta pelanggan mengetik ulang pesan yang belum terbaca');
+
+            return { actions, patch };
+        }
+    }
+
+    const fragment = !first && !r.product && ['other', 'product_unknown'].includes(r.intent) && norm(input.text).split(' ').filter(Boolean).length === 1 && !pendingQuestion(conv);
+    if (fragment) {
+        clarifyOrOffer('hanya potongan kata');
+
+        return { actions, patch };
+    }
 
     if (r.intent === 'voice') {
         say(replies.voiceNote());
 
         return { actions, patch };
+    }
+
+    if (Number(conv.clarify_count)) {
+        patch.clarify_count = 0;
+        patch.clarify_topic = null;
     }
 
     let order = readOrder(conv);
@@ -597,7 +854,7 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
 
     if (!conv.name && !patch.name) {
         const customerTexts = [input.text, ...(input.history ?? []).filter((h) => h.who === 'pelanggan').map((h) => h.text)];
-        const named = trustedName(answer.name, { texts: customerTexts, origin: conv.origin ?? r.origin });
+        const named = trustedName(answer.name, { texts: customerTexts, history: input.history ?? [], origin: conv.origin ?? r.origin });
         if (named) patch.name = named;
     }
 
@@ -608,11 +865,15 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     const complete = status.complete || Boolean(answer.handover && answer.reason === 'pesanan_lengkap' && order.produk && !status.asks.length);
     const otherHandover = answer.handover && answer.reason !== 'pesanan_lengkap';
 
-    if (complete || otherHandover) {
+    if (complete) {
         say(replies.waitForCs());
-        if (complete) say(replies.socials());
-        handover(complete ? REASON_TEXT.pesanan_lengkap : REASON_TEXT[answer.reason] ?? REASON_TEXT.lainnya);
+        say(replies.socials());
+        handover(REASON_TEXT.pesanan_lengkap);
+    } else if (otherHandover) {
+        askConfirm(REASON_TEXT[answer.reason] ?? REASON_TEXT.lainnya);
     }
+
+    if (!complete && !otherHandover && !special) askNameOnce();
 
     return { actions, patch, thought: answer.thought ?? '', unanswered: answer.gap ? { question: input.text, missing: answer.missing, product: order.produk } : null };
 }

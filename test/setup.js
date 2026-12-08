@@ -31,3 +31,13 @@ forgetProducts();
 
 const { config } = await import('../src/config.js');
 config.bot.mode = 'naskah';
+
+const { setProbeDependencies } = await import('../src/net-probe.js');
+setProbeDependencies({
+    now: () => Date.now(),
+    resolve: async () => ['127.0.0.1'],
+    tcp: async () => {},
+    https: async () => ({ status: 200, date: new Date().toUTCString() }),
+    lag: async () => 1,
+    memory: () => 512,
+});

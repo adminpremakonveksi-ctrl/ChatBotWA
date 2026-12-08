@@ -26,7 +26,7 @@ const withAi = async (fn) => {
 };
 const turn = (conversation, input, ask = async () => answer()) => withAi(() => chatTurn(conversation, { who: 'intro-test', ...input }, { media, ask }));
 const restore = () => {
-    for (const key of ['welcome', 'introBot', 'reintroBot', 'footer', 'greetUnknown', 'greetKnown']) resetTemplate(key);
+    for (const key of ['welcome', 'introBot', 'reintroBot', 'footer', 'greetUnknown', 'greetKnown', 'askName']) resetTemplate(key);
     updateTemplate('footer', '');
 };
 
@@ -103,16 +103,16 @@ test('the first reply always says who is talking: the greeting names the chatbot
 
     updateTemplate('welcome', 'Halo kak 👋 Selamat datang di Prema Konveksi. Ada yang bisa dibantu?');
     const edited = await turn({ step: 'new' }, { text: 'halo kak' });
-    assert.deepEqual(texts(edited.actions), [`${replies.introBot()}\n\nHalo kak 👋 Selamat datang di Prema Konveksi. Ada yang bisa dibantu?`], 'a greeting the shop edited without the word AI gets the introduction in front');
+    assert.deepEqual(texts(edited.actions), [`${replies.introBot()}\n\nHalo kak 👋 Selamat datang di Prema Konveksi. Ada yang bisa dibantu?\n\n${replies.askName()}`], 'a greeting the shop edited without the word AI gets the introduction in front, and the name is asked');
 
     updateTemplate('welcome', 'Halo kak, saya Mawar, asisten AI Prema. Ada yang bisa dibantu?');
     const named = await turn({ step: 'new' }, { text: 'halo kak' });
-    assert.deepEqual(texts(named.actions), ['Halo kak, saya Mawar, asisten AI Prema. Ada yang bisa dibantu?'], 'no second introduction when the greeting already says it');
+    assert.deepEqual(texts(named.actions), [`Halo kak, saya Mawar, asisten AI Prema. Ada yang bisa dibantu?\n\n${replies.askName()}`], 'no second introduction when the greeting already says it');
 
     updateTemplate('welcome', 'Halo kak 👋 Selamat datang di Prema Konveksi.');
     updateTemplate('introBot', '');
     const off = await turn({ step: 'new' }, { text: 'halo kak' });
-    assert.deepEqual(texts(off.actions), ['Halo kak 👋 Selamat datang di Prema Konveksi.'], 'the shop can switch the introduction off');
+    assert.deepEqual(texts(off.actions), [`Halo kak 👋 Selamat datang di Prema Konveksi.\n\n${replies.askName()}`], 'the shop can switch the introduction off');
 
     const known = await turn({ step: 'new' }, { text: 'saya Budi dari Jogja' });
     assert.match(texts(known.actions)[0], /Kak Budi/);
@@ -121,7 +121,7 @@ test('the first reply always says who is talking: the greeting names the chatbot
 
 test('a customer greeted only by the WhatsApp Business Salam still gets the introduction before the first answer', async () => {
     const question = await turn({ step: 'new' }, { text: 'mau tanya jaket', autoGreeted: true });
-    assert.deepEqual(texts(question.actions), [replies.introBot(), answer().reply]);
+    assert.deepEqual(texts(question.actions), [replies.introBot(), `${answer().reply}\n\n${replies.askName()}`]);
     assert.match(replies.introBot(), /chatbot AI/);
     assert.doesNotMatch(replies.introBot(), /bukan manusia|\(/, 'the introduction states it plainly, with no defensive aside');
     assert.match(question.patch.introduced_at, /^\d{4}/);
@@ -129,21 +129,24 @@ test('a customer greeted only by the WhatsApp Business Salam still gets the intr
 
     const introduction = await turn({ step: 'new' }, { text: 'saya Budi dari Jogja', autoGreeted: true });
     assert.equal(introduction.actions.filter((action) => action.type === 'text').length, 1);
-    assert.equal(texts(introduction.actions)[0], replies.introBot());
+    assert.equal(texts(introduction.actions)[0], replies.greetKnown('Budi'), 'a known name gets the name greeting, which already says who is talking');
     assert.equal(introduction.patch.name, 'Budi');
 });
 
-test('a bare hello after the Business Salam stays silent and keeps the chat new, so the next real message is introduced', async () => {
+test('after the Business Salam the bot answers every first call itself: halo, Kak, min and even ok get the identity greeting', async () => {
     const asked = [];
     const ask = async (request) => { asked.push(request); return answer(); };
 
-    for (const text of ['halo kak', 'ok siap']) {
-        const quiet = await turn({ step: 'new' }, { text, autoGreeted: true }, ask);
-        assert.deepEqual(quiet.actions, []);
-        assert.equal(quiet.patch.step, 'new');
-        assert.equal(quiet.patch.introduced_at, undefined);
+    for (const text of ['halo kak', 'Kak', 'min', 'ok siap']) {
+        const greeted = await turn({ step: 'new' }, { text, autoGreeted: true }, ask);
+        assert.equal(greeted.actions.filter((action) => action.type === 'text').length, 1, `${text} is answered`);
+        assert.match(texts(greeted.actions)[0], /chatbot AI/, 'the answer says who is talking');
+        assert.match(texts(greeted.actions)[0], /siapa/, 'and asks who the customer is');
+        assert.equal(greeted.patch.step, 'chat', 'the chat is no longer new');
+        assert.match(greeted.patch.introduced_at, /^\d{4}/);
+        assert.ok(!greeted.actions.some((action) => action.type === 'handover'), 'never handed to CS for a greeting');
     }
-    assert.equal(asked.length, 0);
+    assert.equal(asked.length, 0, 'a greeting costs no AI call');
 
     const next = await turn({ step: 'new' }, { text: 'mau tanya kaos', autoGreeted: false }, ask);
     assert.match(texts(next.actions)[0], /chatbot AI/);
@@ -169,6 +172,7 @@ test('a chat that returns to the bot after CS or a hold is reintroduced once; es
     assert.deepEqual(texts(legacy.actions), [answer().reply], 'a conversation without the field is treated as already introduced');
 
     updateTemplate('reintroBot', '');
+    updateTemplate('askName', '');
     const off = await turn({ step: 'chat', introduced_at: null }, { text: 'jadi berapa lama ya' }, ask);
     assert.deepEqual(texts(off.actions), [answer().reply]);
     assert.equal(off.patch.introduced_at, undefined, 'nothing said, nothing recorded');
@@ -201,8 +205,8 @@ test('what was introduced is stored with the chat, and every way back to the bot
     markHandover('utama', stale, 'CS membalas');
     run(`UPDATE conversations SET handed_over_at = datetime('now', '-30 hours') WHERE jid = ?`, [stale]);
     const expired = loadConversation('utama', stale);
-    assert.equal(expired.step, 'new');
-    assert.equal(expired.introduced_at, null);
+    assert.equal(expired.step, 'new', 'a CS lock ends after its quiet minutes, not after a day');
+    assert.equal(expired.introduced_at, '2026-12-01 09:00:00', 'the bot does not introduce itself again in a chat it already introduced');
 
     assert.equal(loadConversation('utama', '6281234700004@s.whatsapp.net').introduced_at, null, 'a customer the bot has never met');
 });

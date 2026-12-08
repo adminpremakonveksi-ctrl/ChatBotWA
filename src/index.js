@@ -13,7 +13,7 @@ import { createProduct, deleteProduct, listProducts, productKeywords, productNam
 import { listTemplates, render, resetTemplate, updateTemplate } from './bot/replies.js';
 import { describeHours, holidayOn, isBotActive, localClock, nextChange } from './bot/schedule.js';
 import { resetSimulation, simulate } from './bot/simulator.js';
-import { analytics, handoverReasons, listConversations, loadConversation, markHandover, messagesOf, resetConversation, stats } from './bot/store.js';
+import { analytics, confirmStats, handoverReasons, listConversations, loadConversation, markHandover, messagesOf, resetConversation, stats } from './bot/store.js';
 import { handoverShort, handoverText } from './bot/handover-reasons.js';
 
 const handoverFields = (row) => (row.step === 'handed_over'
@@ -31,11 +31,13 @@ import { checkAiBalance } from './ai-balance.js';
 import { aiUsage } from './ai-usage.js';
 import { startAiRecovery } from './ai-recovery.js';
 import { startAlerts } from './alerts.js';
+import { networkStatus, startNetProbe } from './net-probe.js';
+import { startSelfHeal } from './self-heal.js';
 import { errorSummary } from './error-summary.js';
 import { guideOf } from './errors.js';
 import { listHealed } from './heal-log.js';
 import { noteRelink, relinkSummary } from './relink-log.js';
-import { abruptSummary, markBoot, markCleanStop } from './run-state.js';
+import { abruptSummary, lastBeat, markBoot, markCleanStop } from './run-state.js';
 import { bootFacts } from './boot-log.js';
 import { execFile } from 'node:child_process';
 import { backup, buildRecap, listBackups, restoreContent, sendTestRecap, startMaintenance } from './maintenance.js';
@@ -91,7 +93,7 @@ app.use((req, res, next) => {
         recordActivity({
             source: 'dashboard',
             page: req.get('X-Page') || null,
-            action: describeRequest(req.method, req.path, req.body),
+            action: describeRequest(req.method, req.path, req.body, res.locals?.aiChange ?? null),
             detail: res.statusCode >= 400 ? `gagal (HTTP ${res.statusCode})` : null,
         });
     });
@@ -181,6 +183,7 @@ app.get('/info', wrap(async (req, res) => {
         })(),
         activePromotions: listPromotions().filter((p) => promotionActive(p)).length,
         handoverHours: config.bot.handoverHours,
+        csReplyQuietMinutes: config.bot.csReplyQuietMinutes,
         recapTo: config.recap.to,
         recapAt: config.recap.at,
         alertsOn: config.recap.alerts,
@@ -191,7 +194,10 @@ app.get('/info', wrap(async (req, res) => {
         relink: relinkSummary(),
         abrupt: abruptSummary(),
         handovers: handoverReasons(24, 4).reasons.map((row) => ({ n: row.n, text: handoverText(row.reason) })),
+        confirmations: confirmStats(24),
         lastIncomingAt: getSetting('incoming:last_at') ?? null,
+        lastMessageNodeAt: getSetting('incoming:last_node_at') ?? null,
+        network: networkStatus(),
         runtime: {
             node: process.version,
             os: `${os.type()} ${os.release()} (${os.arch()})`,
@@ -466,9 +472,23 @@ app.post('/ai/balance', wrap(async (req, res) => res.status(200).json(await chec
 app.get('/ai/usage', wrap(async (req, res) => res.json(aiUsage())));
 
 app.put('/ai', wrap(async (req, res) => {
-    const settings = updateAiSettings(req.body ?? {});
+    const body = req.body ?? {};
+    const fields = Object.keys(body);
+    const settings = updateAiSettings(body);
+    const keyChange = settings.changes?.key ?? null;
 
-    logger.info({ model: settings.model, host: settings.host, key: settings.keySource }, 'pengaturan AI diubah dari konsol');
+    logger.info(
+        {
+            model: settings.model,
+            host: settings.host,
+            key: settings.keySource,
+            fields,
+            kunciLama: keyChange?.lama ?? null,
+            kunciBaru: keyChange?.baru ?? null,
+        },
+        'pengaturan AI diubah dari konsol',
+    );
+    res.locals.aiChange = { fields, key: keyChange };
     res.json(settings);
 }));
 
@@ -715,7 +735,7 @@ async function main() {
     loadSettings();
     loadAiSettings();
     const boot = markBoot({ flagFile: path.join(path.dirname(config.dbPath), 'berhenti-baik.flag') });
-    const facts = bootFacts({ boot, version: installedVersion() ?? packageVersion, folder: root, database: config.dbPath });
+    const facts = bootFacts({ boot, version: installedVersion() ?? packageVersion, folder: root, database: config.dbPath, lastBeat: lastBeat() });
     logger.info(facts.environment, 'lingkungan bot');
     if (facts.abrupt) logger.info(facts.abrupt, 'bot berhenti tanpa ditutup rapi');
     const released = releaseAutoHandovers();
@@ -749,6 +769,8 @@ async function main() {
     await manager.boot(bot);
     startMaintenance({ manager, bot });
     startAlerts({ manager, bot });
+    startNetProbe({ manager });
+    startSelfHeal({ manager, bot, shouldPause: () => Boolean(closing) });
     startAiRecovery();
     startUpdateCheck();
     startAutoUpdate({ manager, bot, actions: systemActions, clock: Date.now });

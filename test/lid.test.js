@@ -64,6 +64,7 @@ test('CS replying on the phone to a LID chat silences the bot for that customer 
     await new Promise((r) => setTimeout(r, 20));
     await bot.drain();
 
+    run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = 'utama' AND jid = ? AND direction = 'in'`, [conversationJid(CUSTOMER_PN)]);
     bot.onOwnMessage('utama', { jid: conversationJid(CUSTOMER_LID), id: 'cs-1', text: 'Halo kak Budi, saya bantu ya' });
     assert.equal(store.loadConversation('utama', CUSTOMER_PN).step, 'handed_over');
 

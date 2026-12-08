@@ -82,10 +82,16 @@ test('being unlinked from the phone records WhatsApp\'s own reason in the log an
         ev.emit('connection.update', { connection: 'close', lastDisconnect: { error: deviceRemoved } });
         await until(() => session.state === 'logged_out');
 
-        const warning = log.entries.find((entry) => entry[0] === 'warn' && entry[2] === 'sesi dilepas dari HP, kredensial dibersihkan');
+        const warning = log.entries.find((entry) => entry[0] === 'warn' && /^sesi dilepas dari HP, kredensial dibersihkan/.test(entry[2]));
         assert.ok(warning, 'the unlink is still logged as a warning');
         assert.equal(warning[1].reason, 'device_removed');
         assert.equal(warning[1].statusCode, 401);
+        assert.match(warning[2], /7 hari terakhir \d+ kali ditautkan dan \d+ kali dilepas/, 'the 7-day re-link history is in the same line');
+        assert.equal(typeof warning[1].tautan7Hari.ditautkan, 'number');
+        assert.equal(typeof warning[1].tautan7Hari.dilepas, 'number');
+        const stopped = log.entries.find((entry) => entry[0] === 'info' && /^bot berhenti menyambung sampai ditautkan ulang$/.test(entry[2]));
+        assert.ok(stopped, 'the line after it says the bot stays disconnected until a new pairing');
+        assert.equal(stopped[1].kodePutus, 401);
 
         const row = get(`SELECT action, detail FROM activity_log WHERE source = 'tautan' AND action = 'dilepas dari HP'`);
         assert.match(row.detail, /alasan device_removed/);

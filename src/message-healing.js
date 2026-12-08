@@ -33,12 +33,13 @@ export const ownPhoneJids = (user) => [user?.id, user?.lid]
     .filter(Boolean)
     .map((jid) => { const [address, server] = String(jid).split('@'); return `${address.split(':')[0]}@${server}`; });
 export class MessageHealing {
-    constructor({ socket, reconnect, log, clock = Date.now, read = () => null, write = () => {}, ownDevice = () => null, wasSeen = () => false, markSeen = () => {}, onUnresolvedOwn = () => {} }) {
+    constructor({ socket, reconnect, log, clock = Date.now, read = () => null, write = () => {}, ownDevice = () => null, wasSeen = () => false, markSeen = () => {}, onUnresolvedOwn = () => {}, likelyAuto = () => null }) {
         this.socket = socket;
         this.wasSeenStored = wasSeen;
         this.markSeenStored = markSeen;
         this.ownDevice = ownDevice;
         this.onUnresolvedOwn = onUnresolvedOwn;
+        this.likelyAuto = likelyAuto;
         this.seen = new Map();
         this.reconnect = reconnect;
         this.log = log;
@@ -225,9 +226,28 @@ export class MessageHealing {
         const oldestMs = this.state.pending.length ? this.clock() - Math.min(...this.state.pending.map((p) => p.since)) : 0;
         return { oldestMinutes: Math.floor(oldestMs / MINUTE), stuck: oldestMs >= STUCK_MS, selfCopies: this.selfCopies(), otherDevices: this.otherDevices(), pending: this.state.pending.length, recovered: this.state.healed, lost: this.state.lost, ownSessionBroken: this.ownSessionBroken(), selfHealing: this.ownSessionBroken() && !this.needsRelink(), needsRelink: this.needsRelink(), needsAttention: this.state.pending.some((p) => this.clock() - p.since >= 5 * MINUTE) };
     }
+    autoOwn(p) {
+        if (!p.key.fromMe) return false;
+        if (p.auto === undefined) {
+            let verdict = null;
+            try { verdict = this.likelyAuto(p); } catch { verdict = null; }
+            p.auto = Boolean(verdict?.auto);
+            p.autoReason = verdict?.reason ?? null;
+            if (p.auto) {
+                this.log.info(
+                    { jid: p.key.remoteJid, messageId: p.key.id, device: deviceOfJid(p.error.sender), alasan: verdict.reason },
+                    `pesan otomatis toko tidak terbaca, diabaikan sebagai sapaan (alasan: ${verdict.reason})`,
+                );
+                this.save();
+            }
+        }
+
+        return p.auto;
+    }
+
     waitingForOwn(jid, canonical = (value) => value, isBotMessage = () => false) {
         this.handoverUnresolvedOwn(isBotMessage);
-        const own = this.state.pending.filter((p) => p.key.fromMe && canonical(p.key.remoteJid) === canonical(jid) && !isBotMessage(p.key.id));
+        const own = this.state.pending.filter((p) => p.key.fromMe && canonical(p.key.remoteJid) === canonical(jid) && !isBotMessage(p.key.id) && !this.autoOwn(p));
         if (!own.length) return false;
         if (this.clock() - Math.min(...own.map((p) => p.since)) < OWN_HOLD_MS) return true;
         let changed = false;
@@ -243,7 +263,7 @@ export class MessageHealing {
         if (changed) this.save();
     }
     handoverOwn(p, isBotMessage = (id) => this.storedSeen(id)) {
-        if (!p.key.fromMe || p.handedOver || isBotMessage(p.key.id)) return false;
+        if (!p.key.fromMe || p.handedOver || isBotMessage(p.key.id) || this.autoOwn(p)) return false;
         this.onUnresolvedOwn(p.key);
         p.handedOver = true;
         return true;
@@ -284,19 +304,22 @@ export class MessageHealing {
         if (!old.length) return;
         for (const p of old) this.handoverOwn(p);
         this.state.pending = this.state.pending.filter((p) => !old.includes(p));
-        this.state.lost += old.length;
+        const counted = old.filter((p) => !this.autoOwn(p));
+        this.state.lost += counted.length;
         const report = this.state.unreported ?? { count: 0, fromPhone: 0, chats: [], key: null, err: null };
-        report.count += old.length;
-        report.fromPhone += old.filter((p) => this.kind(p) === 'phone').length;
+        report.count += counted.length;
+        report.fromPhone += counted.filter((p) => this.kind(p) === 'phone').length;
         const tally = (name, value) => { if (value != null) { report[name] ??= {}; report[name][value] = (report[name][value] ?? 0) + 1; } };
-        for (const p of old) {
+        for (const p of counted) {
             tally('devices', p.error.sender ? deviceOfJid(p.error.sender) : null);
             tally('e2e', p.error.e2eType);
             tally('errors', String(p.error.message ?? '').replace(/\s*\(juga dicoba.*$/s, '').slice(0, 60));
         }
-        report.chats = [...new Set([...report.chats, ...old.filter((p) => !p.key.fromMe).map((p) => p.key.remoteJid)])].slice(0, 50);
-        report.key ??= old[0].key;
-        report.err ??= old[0].error;
+        report.chats = [...new Set([...report.chats, ...counted.filter((p) => !p.key.fromMe).map((p) => p.key.remoteJid)])].slice(0, 50);
+        if (counted.length) {
+            report.key ??= counted[0].key;
+            report.err ??= counted[0].error;
+        }
         this.state.unreported = report;
         this.save();
     }

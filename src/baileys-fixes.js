@@ -91,6 +91,8 @@ export function errorForLog(err, seen = new Map(), now = Date.now()) {
 
 export const HANDLED_BY_SESSION = /^(stream errored out|error in validating connection|dropping spoofed self-only protocolMessage)/;
 
+export const PREKEY_INFO_LINE = /pre-keys?|identity changed|unknown encrypt notification/i;
+
 export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMessage = () => false, seen = new Map()) {
     const pass = (level) => (first, second, ...rest) => {
         const message = typeof first === 'string' ? first : second;
@@ -111,7 +113,12 @@ export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMe
         set level(value) { log.level = value; },
         trace: (...args) => log.trace(...args),
         debug: (...args) => log.debug(...args),
-        info: (...args) => log.info(...args),
+        info: (first, second, ...rest) => {
+            const message = typeof first === 'string' ? first : second;
+            if (PREKEY_INFO_LINE.test(String(message ?? ''))) return infoLog.info(first, second, ...rest);
+
+            return log.info(first, second, ...rest);
+        },
         warn: pass('warn'),
         error: pass('error'),
         fatal: (...args) => log.fatal(...args),

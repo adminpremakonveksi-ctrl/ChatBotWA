@@ -90,9 +90,17 @@ const cleanKey = (value) => {
     return text;
 };
 
+const lastFour = (value) => (value ? String(value).slice(-4) : null);
+
 export function updateAiSettings({ aiKey1, model, host, chatPrompt, chatExamples, openingPrompt, answerPrompt, perCustomer, total, timeoutSeconds, trimKnowledge, rewrite } = {}) {
     const previousKey = currentKey();
     const nextKey = aiKey1 === undefined ? previousKey : cleanKey(aiKey1);
+    const fields = Object.entries({ aiKey1, model, host, chatPrompt, chatExamples, openingPrompt, answerPrompt, perCustomer, total, timeoutSeconds, trimKnowledge, rewrite })
+        .filter(([, value]) => value !== undefined)
+        .map(([name]) => name);
+    const keyChange = aiKey1 === undefined || nextKey === previousKey
+        ? null
+        : { lama: lastFour(previousKey), baru: lastFour(nextKey) };
 
     for (const [name, value, fallback] of [['chatPrompt', chatPrompt, DEFAULT_CHAT_PROMPT], ['chatExamples', chatExamples, DEFAULT_CHAT_EXAMPLES], ['openingPrompt', openingPrompt, DEFAULT_OPENING_PROMPT], ['answerPrompt', answerPrompt, DEFAULT_ANSWER_PROMPT]]) {
         if (value === undefined) continue;
@@ -145,7 +153,7 @@ export function updateAiSettings({ aiKey1, model, host, chatPrompt, chatExamples
 
     loadAiSettings();
 
-    return aiSettings();
+    return { ...aiSettings(), changes: { fields, key: keyChange } };
 }
 
 export async function listOllamaModels({ fetchImpl = fetch } = {}) {

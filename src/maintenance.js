@@ -126,6 +126,7 @@ const STEP_LABEL = {
 };
 
 const describe = (row) => {
+    if (row.cs_needed) return `${row.cs_needed} — CS perlu membalas`;
     if (row.step !== 'handed_over') return STEP_LABEL[row.step] ?? row.step;
     if (row.handover_reason === 'alur selesai') return 'alur selesai, menunggu CS';
     if (row.handover_reason === 'CS membalas') return 'sudah dibalas CS';
@@ -134,7 +135,7 @@ const describe = (row) => {
 };
 
 export function buildRecap(since) {
-    const rows = listConversations(since).filter((row) => row.handover_reason !== 'CS membalas');
+    const rows = listConversations(since).filter((row) => row.handover_reason !== 'CS membalas' || row.cs_needed);
 
     if (!rows.length) return null;
 

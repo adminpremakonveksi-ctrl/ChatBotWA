@@ -8,6 +8,7 @@ import { config } from '../src/config.js';
 import { now, run } from '../src/db.js';
 import { cancelDeliveries, enqueueDelivery, pendingDeliveries } from '../src/delivery.js';
 import { loadConversation } from '../src/bot/store.js';
+import * as store from '../src/bot/store.js';
 import { BufferJSON, Curve, generateSignalPubKey, initAuthCreds } from 'baileys';
 import { makeLibSignalRepository } from 'baileys/lib/Signal/libsignal.js';
 import { makePlaceholderCache } from '../src/baileys-fixes.js';
@@ -261,6 +262,9 @@ function sendingSession() {
         sendMessage: async () => { sent++; return {}; },
     };
     enqueueDelivery(key, customer, { type: 'text', text: 'simulated answer' }, key, 'ai');
+    store.saveConversation(key, customer, { step: 'chat' });
+    store.logMessage({ sessionKey: key, jid: customer, direction: 'in', waMessageId: `in-${key}`, text: 'kaosnya berapa?' });
+    run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = ? AND jid = ? AND direction = 'in'`, [key, customer]);
     return { key, bot, session, release, composing, sent: () => sent };
 }
 

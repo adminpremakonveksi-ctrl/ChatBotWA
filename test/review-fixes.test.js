@@ -88,7 +88,7 @@ test('after the WhatsApp Business Salam: the first message is not apologised for
     bot.onOwnMessage('utama', { jid: 'a@s.whatsapp.net', id: 'salam-a', text: salam });
     await new Promise((r) => setTimeout(r, 20));
     await bot.drain();
-    assert.deepEqual(sent, [], 'no "belum paham" to the very first message');
+    assert.deepEqual(sent, [replies.withIdentity(replies.greetUnknown())], 'no "belum paham" to the very first message: the bot introduces itself');
     assert.equal(store.loadConversation('utama', 'a@s.whatsapp.net').step, 'awaiting_intro');
 
     bot.onOwnMessage('utama', { jid: 'b@s.whatsapp.net', id: 'salam-b', text: salam });
@@ -96,7 +96,8 @@ test('after the WhatsApp Business Salam: the first message is not apologised for
     bot.onIncoming('utama', wa, { jid: 'b@s.whatsapp.net', id: 'b1', text: 'halo kak' });
     await new Promise((r) => setTimeout(r, 20));
     await bot.drain();
-    assert.deepEqual(sent, [replies.greetUnknown()], 'greeted as usual');
+    assert.equal(sent.length, 2);
+    assert.equal(sent[1], replies.greetUnknown(), 'greeted as usual');
 });
 
 test('from the simulated chats: names, sizes, amounts and design said along the way', () => {

@@ -92,6 +92,15 @@ export function conversationJid(jid) {
     return pn ? `${pn}@s.whatsapp.net` : jid;
 }
 
+export function lidJidOf(jid) {
+    if (!isPn(jid)) return null;
+    const lid = own.pn && userOf(jid) === own.pn
+        ? own.lid
+        : get('SELECT lid FROM lid_map WHERE pn = ?', [userOf(jid)])?.lid ?? null;
+
+    return lid ? `${lid}@lid` : null;
+}
+
 export function learnFromKey(key = {}) {
     if (key.fromMe) return;
 

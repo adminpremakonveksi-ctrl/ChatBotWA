@@ -25,15 +25,16 @@ test('the WhatsApp Business Salam is not CS typing: no handover, no second greet
     await bot.drain();
 
     assert.notEqual(store.loadConversation('utama', JID).step, 'handed_over');
-    assert.deepEqual(sent, [], 'the Salam already greeted and asked their name');
+    assert.deepEqual(sent, [replies.withIdentity(replies.greetUnknown())], 'the bot answers the customer itself, introducing Mawar once');
 
     bot.onIncoming('utama', wa, { jid: JID, id: 'c2', text: 'saya Budi dari Kebumen' });
     await new Promise((r) => setTimeout(r, 20));
     await bot.drain();
-    assert.deepEqual(sent, [replies.afterIntro('Budi')], 'the bot carries on with [3]');
+    assert.deepEqual(sent, [replies.withIdentity(replies.greetUnknown()), replies.afterIntro('Budi')], 'the bot carries on with [3]');
 
+    run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = 'utama' AND jid = ?`, [JID]);
     bot.onOwnMessage('utama', { jid: JID, id: 'cs1', text: 'Halo kak Budi, saya bantu ya' });
-    assert.equal(store.loadConversation('utama', JID).step, 'handed_over');
+    assert.equal(store.loadConversation('utama', JID).step, 'handed_over', 'a human reply later in the chat is CS');
 });
 
 test('the team edits the list; an edited Salam is still recognised from its start', () => {
@@ -67,7 +68,7 @@ test('Salam then "Pesan tidak di tempat": neither is CS, the bot carries on (202
     bot.onIncoming('utama', wa, { jid: JID, id: 'd2', text: 'saya Budi dari Kebumen' });
     await new Promise((r) => setTimeout(r, 20));
     await bot.drain();
-    assert.deepEqual(sent, [replies.afterIntro('Budi')]);
+    assert.deepEqual(sent, [replies.withIdentity(replies.greetUnknown()), replies.afterIntro('Budi')], 'the bot answers the customer itself, then carries on with [3]');
 });
 
 test('migration 013 adds the away message to a list the team already saved', async () => {
@@ -122,7 +123,8 @@ test('migration 015: a list saved from the console keeps the away message across
     assert.ok(migrationIds().includes('015_away_message_setting'));
 
     updateSettings({ autoMessages: PHONE_SALAM });
-    assert.ok(!isAutoMessage(PHONE_AWAY));
+    assert.ok(isAutoMessage(PHONE_AWAY), 'the away message is recognised from its own strong wording, not only from the saved list');
+    assert.ok(isAutoMessage(PHONE_SALAM));
 
     run(`DELETE FROM migrations WHERE id IN ('013_away_message', '015_away_message_setting')`);
     runMigrations(db);

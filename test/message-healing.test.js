@@ -4,6 +4,8 @@ import test from 'node:test';
 import { MessageHealing } from '../src/message-healing.js';
 import { sessionHandledLog } from '../src/baileys-fixes.js';
 import { withLidFallback } from '../src/lid.js';
+import { conversationJid } from '../src/lid.js';
+import { logMessage, saveConversation } from '../src/bot/store.js';
 import { db, get, now, run } from '../src/db.js';
 import { useSqliteAuthState } from '../src/auth-state.js';
 import { Session } from '../src/session.js';
@@ -190,6 +192,10 @@ test('corrupt saved recovery state cannot crash startup or permanently disable r
 test('the actual Session logger starts healing; ciphertext stubs do not claim success, real phone messages do', async () => {
     const stamp = now();
     const id = Number(run('INSERT INTO wa_sessions ("key", label, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)', ['healing-session', 'Healing', 'disconnected', stamp, stamp]).lastInsertRowid);
+    const held = conversationJid(failure().key.remoteJid);
+    saveConversation('healing-session', held, { step: 'chat' });
+    logMessage({ sessionKey: 'healing-session', jid: held, direction: 'in', waMessageId: 'in-healing', text: 'kaosnya berapa?' });
+    run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = 'healing-session' AND jid = ?`, [held]);
     let options, socket;
     const own = [];
     const bot = { isBotMessage: () => false, onOwnMessage: (...a) => own.push(a), flushPending: async () => {} };

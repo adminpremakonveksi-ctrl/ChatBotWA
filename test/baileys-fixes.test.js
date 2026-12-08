@@ -110,3 +110,37 @@ test('Baileys connection errors the session handles go to the log file, not the 
     ]);
     assert.equal(log.level, 'warn');
 });
+
+test('only the Baileys pre-key and identity lines get through the warn-level logger, both string and object first arguments', async () => {
+    const { sessionHandledLog } = await import('../src/baileys-fixes.js');
+    const seen = [];
+    const fake = (tag) => ({
+        level: 'warn',
+        info: (first, second) => seen.push([tag, typeof first === 'string' ? first : second, first]),
+        warn: (first, second) => seen.push([tag, 'warn', typeof first === 'string' ? first : second]),
+        error() {}, trace() {}, debug() {}, fatal() {},
+        child: () => fake(`${tag}+`),
+    });
+    const log = sessionHandledLog(fake('baileys'), fake('session'));
+
+    log.info('30 pre-keys found on server');
+    log.info({ count: 30 }, 'uploading pre-keys');
+    log.info('uploaded pre-keys');
+    log.info({ jid: '1@lid' }, 'identity changed');
+    log.info({ err: 'x' }, 'unknown encrypt notification from 1@lid');
+    log.info('connection open');
+    log.info({ msgId: 'A2' }, 'xml recv');
+    log.info({ busy: true }, 'something else entirely');
+    log.child({ class: 'socket' }).info('11 pre-keys found on server');
+
+    assert.deepEqual(seen.filter(([tag]) => tag.startsWith('session')).map(([tag, message]) => `${tag}|${message}`), [
+        'session|30 pre-keys found on server',
+        'session|uploading pre-keys',
+        'session|uploaded pre-keys',
+        'session|identity changed',
+        'session|unknown encrypt notification from 1@lid',
+        'session+|11 pre-keys found on server',
+    ]);
+    assert.deepEqual(seen.filter(([tag]) => tag.startsWith('baileys')).map(([, message]) => message), ['connection open', 'xml recv', 'something else entirely'], 'everything else stays with the warn-level logger, which drops it');
+    assert.deepEqual(seen.find(([, message]) => message === 'uploading pre-keys')[2], { count: 30 }, 'the object detail is preserved for the log line');
+});

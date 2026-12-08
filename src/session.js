@@ -15,11 +15,14 @@ import makeWASocket, {
 } from 'baileys';
 
 import { useSqliteAuthState } from './auth-state.js';
+import { queueSilenceNotice, queueSilenceRecovery, silenceNoticeAllowed, SILENCE_FROM, SILENCE_NOTICE_MS, SILENCE_UNTIL } from './alerts.js';
+import { keyStatus } from './ai-keys.js';
+import { storeMessageLooksAuto } from './bot/auto-messages.js';
 import { NO_CATALOG_LINK_NOTE, recordSyncError, syncCatalog, testCatalog } from './bot/catalog.js';
 import { healed } from './heal-log.js';
-import { disconnectDetail, disconnectText, noteRelink } from './relink-log.js';
+import { disconnectDetail, disconnectText, noteRelink, relinkSummary } from './relink-log.js';
 import { logMessage, markHandover, markSeen, wasSeen } from './bot/store.js';
-import { isBotActive } from './bot/schedule.js';
+import { isBotActive, inWindow, localClock, localDateString } from './bot/schedule.js';
 import { fixDeviceCacheNotifications, fixMexNotifications, makePlaceholderCache, sessionHandledLog } from './baileys-fixes.js';
 import { conversationJid, learnFromKey, setOwnIdentity, userOf, withLidFallback } from './lid.js';
 import { MIME } from './bot/media.js';
@@ -32,6 +35,9 @@ import { withDeadline } from './deadline.js';
 import { clearSessionState, enqueueDelivery, pendingDeliveries, rememberRetryMessage, retryMessage } from './delivery.js';
 import { OutgoingMessages } from './outgoing-messages.js';
 import { fixOwnDeviceRetries } from './own-device-retry.js';
+import { ensurePreKeys } from './prekeys.js';
+import { checkSilence, lastNetworkText, networkHourly, probeOnDisconnect } from './net-probe.js';
+import { noteBeat } from './run-state.js';
 import { resolveWaVersion } from './wa-version.js';
 
 const MAX_BACKOFF_MS = 60000;
@@ -40,6 +46,14 @@ const CATALOG_FIRST_DELAY_MS = 60000;
 const CATALOG_RETRY_MS = [3 * 60000, 10 * 60000];
 const CATALOG_LONG_RETRY_MS = [30 * 60000, 2 * 3600000, 6 * 3600000];
 const INTAKE_REPORT_MS = 3600000;
+const HEARTBEAT_MS = 10 * 60000;
+const HEARTBEAT_LATE_MS = 5 * 60000;
+const SILENCE_CHECK_MS = 5 * 60000;
+const PREKEY_TOPUP_MS = 20 * 60000;
+const PREKEY_FIRST_DELAY_MS = 5000;
+const DISCONNECT_PROBE_MS = 20000;
+const NODE_TAGS = ['message', 'receipt', 'notification', 'ack', 'presence', 'iq', 'ib', 'call', 'chatstate'];
+const LAST_NODE_SETTING = 'incoming:last_node_at';
 
 const describeFailure = (error, statusCode) => {
     const message = error?.message ?? null;
@@ -48,6 +62,22 @@ const describeFailure = (error, statusCode) => {
 };
 
 const freshIntake = () => ({ events: 0, notify: 0, append: 0, customers: 0, ownDevices: 0, waiting: 0 });
+
+const freshNodes = () => ({ ...Object.fromEntries(NODE_TAGS.map((tag) => [tag, 0])), lain: 0 });
+
+const toIso = (at) => (at ? new Date(at).toISOString() : null);
+
+const settingIso = (value) => {
+    if (!value) return null;
+    const text = String(value);
+    const date = new Date(text.includes('T') ? text : `${text.replace(' ', 'T')}Z`);
+
+    return Number.isNaN(date.getTime()) ? null : date.toISOString();
+};
+
+const shopClock = (at) => new Intl.DateTimeFormat('id-ID', { timeZone: config.bot.timezone, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(at)).replace(':', '.');
+
+const shopClockSeconds = (at) => new Intl.DateTimeFormat('id-ID', { timeZone: config.bot.timezone, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date(at)).replace(/:/g, '.');
 
 const IGNORED_TYPES = new Set([
     'protocolMessage',
@@ -75,6 +105,7 @@ export class Session {
         this.makeSocket = deps.makeSocket ?? makeWASocket;
         this.fetchVersion = deps.fetchVersion ?? resolveWaVersion;
         this.authState = deps.authState ?? useSqliteAuthState;
+        this.probeDisconnectNetwork = deps.probeOnDisconnect ?? probeOnDisconnect;
         this.bot = bot;
         this.id = row.id;
         this.key = row.key;
@@ -95,9 +126,31 @@ export class Session {
         this.reconnectTimer = null;
         this.generation = 0;
         this.intake = freshIntake();
+        this.nodes = freshNodes();
+        this.beatNodes = freshNodes();
+        this.beatCustomers = 0;
+        this.beatOwnDevices = 0;
+        this.lastNodeAt = null;
+        this.lastMessageNodeAt = null;
+        this.lastNodeSavedAt = 0;
+        this.silenceAlerted = false;
+        this.startedAt = null;
+        this.now = deps.now ?? Date.now;
+        this.hourTimer = null;
+        this.beatTimer = null;
+        this.silenceTimer = null;
+        this.prekeyTimer = null;
+        this.prekeyFirstTimer = null;
+        this.prekeyRunning = false;
+        this.prekeys = { jumlah: null, pada: null, diunggah: null };
+        this.nextBeatAt = null;
         this.drops = 0;
         this.lastStatusCode = null;
+        this.refuse405Since = null;
+        this.refuse405Count = 0;
         this.waVersion = null;
+        this.disconnectProbe = null;
+        this.forceVersionRefresh = false;
         this.versionLabel = null;
         this.connectedAt = null;
         this.disconnectedAt = null;
@@ -108,6 +161,7 @@ export class Session {
             onUnresolvedOwn: (key) => {
                 if (!this.bot.isBotMessage(key.id)) markHandover(this.key, conversationJid(key.remoteJid), 'pesan perangkat toko belum terbaca');
             },
+            likelyAuto: (pending) => this.#likelyAutoOwn(pending),
             socket: () => this.state === 'connected' ? this.socket : null,
             reconnect: (socket) => {
                 if (socket === this.socket && !this.stopping) socket.end(new Error('Pemulihan enkripsi: menyambung ulang tanpa menghapus sesi'));
@@ -139,6 +193,8 @@ export class Session {
         if (this.socket && ['connecting', 'qr'].includes(this.state)) return;
 
         this.stopping = false;
+        this.startedAt ??= this.now();
+        this.#startTimers();
         this.healing.start();
         clearTimeout(this.reconnectTimer);
         const generation = ++this.generation;
@@ -164,10 +220,19 @@ export class Session {
         const { state, saveCreds, clear } = await this.authState(this.id);
         this.clearCredentials = clear;
 
-        const resolved = await this.fetchVersion({ timeout: 10000, force: this.lastStatusCode === 405 });
+        const forcedVersion = this.forceVersionRefresh;
+        this.forceVersionRefresh = false;
+        const refreshFor405 = this.lastStatusCode === 405;
+        const resolved = await this.fetchVersion({ timeout: 10000, force: forcedVersion || refreshFor405 });
         const { version } = resolved;
         this.waVersion = version;
         this.#noteVersion(resolved);
+        if (refreshFor405) {
+            this.log.info(
+                { versi: Array.isArray(version) ? version.join('.') : null, sumber: resolved.source ?? null, terbaru: resolved.isLatest ?? null },
+                `versi WhatsApp Web disegarkan karena kode 405: versi ${Array.isArray(version) ? version.join('.') : 'tidak diketahui'} (sumber ${resolved.source ?? 'tidak diketahui'})`,
+            );
+        }
         if (this.stopping || generation !== this.generation) return;
 
         const connectionLog = sessionHandledLog(this.baileysLog, this.log, () => {
@@ -224,6 +289,10 @@ export class Session {
         });
         this.#learnOwnLid(state.creds.me);
         fixMexNotifications(socket);
+        socket.ws?.on?.('frame', (frame) => {
+            if (this.stopping || generation !== this.generation || this.socket !== socket) return;
+            this.#countNode(frame);
+        });
         fixDeviceCacheNotifications(socket, userDevicesCache);
         const isCurrent = () => !this.stopping && generation === this.generation && this.socket === socket;
         fixOwnDeviceRetries(socket, {
@@ -315,10 +384,13 @@ export class Session {
             });
             if (this.stopping || this.socket !== socket) return;
 
-            this.log.info({ number: this.phoneNumber, offlineDetik: this.disconnectedAt ? Math.round((Date.now() - this.disconnectedAt) / 1000) : null }, 'tersambung');
-            this.connectedAt = Date.now();
+            this.log.info({ number: this.phoneNumber, offlineDetik: this.disconnectedAt ? Math.round((this.now() - this.disconnectedAt) / 1000) : null }, 'tersambung');
+            this.connectedAt = this.now();
             this.disconnectedAt = null;
             this.lastStatusCode = null;
+            this.refuse405Since = null;
+            this.refuse405Count = 0;
+            this.disconnectProbe = null;
             this.healing.tick();
             clearTimeout(this.reconnectTimer);
             clearInterval(this.deliveryTimer);
@@ -331,9 +403,9 @@ export class Session {
             flush();
             this.deliveryTimer = setInterval(flush, 30000);
             this.deliveryTimer.unref?.();
-            clearInterval(this.intakeTimer);
-            this.intakeTimer = setInterval(() => this.#reportIntake(), INTAKE_REPORT_MS);
-            this.intakeTimer.unref?.();
+            clearTimeout(this.prekeyFirstTimer);
+            this.prekeyFirstTimer = setTimeout(() => this.#topUpPreKeys(), PREKEY_FIRST_DELAY_MS);
+            this.prekeyFirstTimer.unref?.();
             clearInterval(this.inboxTimer);
             this.inboxTimer = setInterval(() => {
                 if (this.state === 'connected' && this.socket === socket) {
@@ -355,10 +427,10 @@ export class Session {
             clearInterval(this.catalogTimer);
             clearInterval(this.deliveryTimer);
             clearInterval(this.inboxTimer);
-            clearInterval(this.intakeTimer);
+            clearTimeout(this.prekeyFirstTimer);
             this.drops++;
             this.connectedAt = null;
-            this.disconnectedAt ??= Date.now();
+            this.disconnectedAt ??= this.now();
 
             const statusCode = lastDisconnect?.error?.output?.statusCode ?? null;
             const loggedOut = statusCode === DisconnectReason.loggedOut;
@@ -367,6 +439,7 @@ export class Session {
             this.qr = null;
             this.lastStatusCode = statusCode;
             this.lastError = describeFailure(lastDisconnect?.error, statusCode);
+            this.#probeDisconnect(statusCode);
 
             if (loggedOut) {
                 const why = disconnectDetail(lastDisconnect?.error);
@@ -376,7 +449,12 @@ export class Session {
                 this.healing.reset();
                 this.#wipeDeviceState();
                 await this.#setState('logged_out', { last_error: 'Perangkat dilepas dari HP. Scan QR lagi.' });
-                this.log.warn({ ...why }, 'sesi dilepas dari HP, kredensial dibersihkan');
+                const relink = relinkSummary(7);
+                this.log.warn(
+                    { ...why, tautan7Hari: { ditautkan: relink.paired, dilepas: relink.released, dilepasTerakhir: relink.lastReleasedAt } },
+                    `sesi dilepas dari HP, kredensial dibersihkan; 7 hari terakhir ${relink.paired} kali ditautkan dan ${relink.released} kali dilepas`,
+                );
+                this.log.info({ kodePutus: why.statusCode, alasan: why.reason }, 'bot berhenti menyambung sampai ditautkan ulang');
 
                 return;
             }
@@ -406,10 +484,12 @@ export class Session {
         if (this.stopping || ['logged_out', 'replaced'].includes(this.state)) return;
         clearTimeout(this.reconnectTimer);
         const delay = Math.min(MAX_BACKOFF_MS, 2000 * 2 ** Math.min(this.attempts++, 6));
-        this.log.info({ delay, statusCode, error: this.lastError, versi: this.waVersion?.join('.') ?? null }, 'menyambung ulang');
-        if (this.attempts === RECONNECTS_BEFORE_ALERT) {
+        this.log.info({ delay, statusCode, error: this.lastError, versi: this.waVersion?.join('.') ?? null, jaringan: lastNetworkText() }, 'menyambung ulang');
+        this.#reportProbe(statusCode);
+        const refusals = this.#note405(statusCode);
+        if (refusals || this.attempts === RECONNECTS_BEFORE_ALERT) {
             this.log.error(
-                { statusCode, error: this.lastError, attempts: this.attempts },
+                { statusCode, error: this.lastError, attempts: this.attempts, ...(refusals ?? {}) },
                 statusCode === 405
                     ? 'WhatsApp menolak sambungan bot (kode 405): versi WhatsApp Web yang dipakai bot sudah terlalu lama'
                     : `WhatsApp belum tersambung lagi setelah ${this.attempts} kali mencoba; bot terus mencoba`,
@@ -421,6 +501,77 @@ export class Session {
             this.start().catch((error) => this.log.error(error, 'gagal menyambung ulang'));
         }, delay);
         this.reconnectTimer.unref?.();
+    }
+
+    #note405(statusCode) {
+        if (statusCode !== 405) return null;
+        this.refuse405Since ??= this.now();
+        this.refuse405Count = (this.refuse405Count ?? 0) + 1;
+        const since = shopClockSeconds(this.refuse405Since);
+        const minutes = Math.max(0, Math.round((this.now() - this.refuse405Since) / 60000));
+        this.log.warn(
+            { quiet: true, kode: 405, sejak: since, kali: this.refuse405Count, menit: minutes },
+            `WhatsApp menolak sambungan sejak ${since} (${this.refuse405Count} kali, ${minutes} menit)`,
+        );
+
+        return { penolakanSejak: since, penolakanKali: this.refuse405Count, penolakanMenit: minutes };
+    }
+
+    #probeDisconnect(statusCode) {
+        this.disconnectProbe = withDeadline(
+            () => this.probeDisconnectNetwork({ statusCode, error: this.lastError, log: this.log }),
+            DISCONNECT_PROBE_MS,
+            'pemeriksaan jaringan saat putus',
+        ).catch((error) => {
+            this.log.info({ err: error.message }, 'pemeriksaan jaringan saat putus terhenti');
+
+            return null;
+        });
+    }
+
+    #reportProbe(statusCode) {
+        const probe = this.disconnectProbe;
+        if (!probe) return;
+        probe.then((snapshot) => {
+            if (!snapshot) return;
+            const jaringan = lastNetworkText();
+            this.log.info(
+                { statusCode, internet: snapshot.internet ?? null, jaringan, versi: this.waVersion?.join('.') ?? null },
+                `hasil pemeriksaan jaringan saat putus: ${jaringan}`,
+            );
+        }).catch(() => {});
+    }
+
+    refreshConnection(reason = 'Pemulihan sambungan: menyegarkan soket tanpa menghapus kredensial') {
+        const socket = this.socket;
+        if (this.state !== 'connected' || !socket) return false;
+        this.forceVersionRefresh = true;
+        socket.end(new Error(reason));
+
+        return true;
+    }
+
+    healthState() {
+        const pending = this.healing?.state?.pending ?? [];
+
+        return {
+            key: this.key,
+            state: this.state,
+            connected: this.state === 'connected',
+            startedAt: this.startedAt,
+            connectedAt: this.connectedAt,
+            lastNodeAt: this.lastNodeAt,
+            lastMessageNodeAt: this.lastMessageNodeAt,
+            lastCustomerAt: settingIso(getSetting('incoming:last_at')),
+            nodes: { ...this.nodes },
+            intake: { ...this.intake },
+            prekeys: { ...this.prekeys },
+            version: this.waVersion ? this.waVersion.join('.') : null,
+            lastStatusCode: this.lastStatusCode,
+            lastError: this.lastError,
+            pendingCustomers: pending.filter((item) => !item?.key?.fromMe).length,
+            pending: pending.length,
+        };
     }
 
     async #onMessages({ messages, type }) {
@@ -440,7 +591,12 @@ export class Session {
             const content = normalizeMessageContent(message.message);
             const contentType = getContentType(content);
 
-            if (!contentType || IGNORED_TYPES.has(contentType)) continue;
+            if (!contentType || IGNORED_TYPES.has(contentType)) {
+                if (contentType === 'reactionMessage' && !message.key.fromMe) {
+                    this.log.info({ from: jid, type: contentType, id: message.key.id }, 'reaksi emoji pelanggan dicatat, tidak dibalas bot');
+                }
+                continue;
+            }
 
             const text =
                 content?.conversation ??
@@ -456,6 +612,7 @@ export class Session {
                 if (this.bot.isBotMessage(message.key.id) || !isRecent(message)) continue;
             } else if (message.key.fromMe) {
                 this.intake.ownDevices++;
+                this.beatOwnDevices++;
                 this.bot.onOwnMessage(this.key, { jid, id: message.key.id, text });
                 continue;
             } else if (type !== 'notify') {
@@ -464,7 +621,7 @@ export class Session {
                     if (timestamp >= Date.now() - 24 * 3600000 && isBotActive(new Date(timestamp))) {
                         this.bot.onMissedIncoming?.(this.key, { jid, id: message.key.id, text: text || Session.attachmentOf(contentType, content)?.note || '[pesan tertunda]' });
                     }
-                    this.log.info({ from: jid, type, id: message.key.id }, 'pesan lama dari sinkronisasi dilewati');
+                    this.log.info({ from: jid, type, id: message.key.id, usiaJam: Math.round((Date.now() - timestamp) / 3600000), alasan: timestamp < Date.now() - 24 * 3600000 ? 'lebih dari 24 jam, bukan pesan yang menunggu bot' : 'di luar jam aktif bot, tidak perlu dibalas bot' }, 'pesan lama dari sinkronisasi dilewati');
                     continue;
                 }
                 this.log.info({ from: jid, type }, 'pesan tertunda saat menyambung ulang, tetap dibalas');
@@ -501,7 +658,13 @@ export class Session {
 
     #noteIncoming() {
         this.intake.customers++;
-        try { setSetting('incoming:last_at', now()); } catch (error) { this.log.info({ err: error.message }, 'waktu pesan pelanggan terakhir tidak tersimpan'); }
+        this.beatCustomers++;
+        try {
+            setSetting('incoming:last_at', now());
+            setSetting('incoming:last_day', localDateString(new Date(this.now()), config.bot.timezone));
+        } catch (error) {
+            this.log.info({ err: error.message }, 'waktu pesan pelanggan terakhir tidak tersimpan');
+        }
     }
 
     #hourlyState() {
@@ -511,10 +674,12 @@ export class Session {
         );
         const drops = this.drops;
         this.drops = 0;
+        const nodes = this.nodes;
+        this.nodes = freshNodes();
 
         return {
             keadaan: this.state,
-            tersambungMenit: this.connectedAt ? Math.round((Date.now() - this.connectedAt) / 60000) : null,
+            tersambungMenit: this.connectedAt ? Math.round((this.now() - this.connectedAt) / 60000) : null,
             putusSejam: drops,
             botAktif: isBotActive(),
             riwayatSejam: Object.fromEntries(rows.map((row) => [row.direction, row.n])),
@@ -522,6 +687,11 @@ export class Session {
             antreanMasuk: incomingRows(this.key).length,
             pemulihan: this.healing.report(),
             pesanPelangganTerakhir: getSetting('incoming:last_at'),
+            node: nodes,
+            nodeTerakhir: toIso(this.lastNodeAt),
+            pesanTerakhir: toIso(this.lastMessageNodeAt),
+            kunciSekaliPakai: { ...this.prekeys },
+            jaringan: networkHourly(),
         };
     }
 
@@ -533,6 +703,135 @@ export class Session {
         this.log.info({ ...summary, ...state }, 'ringkasan pesan satu jam');
     }
 
+    #startTimers() {
+        this.hourTimer ??= this.#unrefTimer(setInterval(() => this.#reportIntake(), INTAKE_REPORT_MS));
+        this.beatTimer ??= this.#unrefTimer(setInterval(() => this.#beat(), HEARTBEAT_MS));
+        this.silenceTimer ??= this.#unrefTimer(setInterval(() => this.#checkSilence(), SILENCE_CHECK_MS));
+        this.prekeyTimer ??= this.#unrefTimer(setInterval(() => this.#topUpPreKeys(), PREKEY_TOPUP_MS));
+        this.nextBeatAt ??= this.now() + HEARTBEAT_MS;
+    }
+
+    #unrefTimer(timer) {
+        timer.unref?.();
+
+        return timer;
+    }
+
+    #stopTimers() {
+        for (const name of ['hourTimer', 'beatTimer', 'silenceTimer', 'prekeyTimer']) {
+            clearInterval(this[name]);
+            this[name] = null;
+        }
+        clearTimeout(this.prekeyFirstTimer);
+        this.prekeyFirstTimer = null;
+        this.nextBeatAt = null;
+    }
+
+    #beat() {
+        try {
+            this.#writeBeat();
+        } catch (error) {
+            this.log.info({ err: error.message }, 'denyut bot tidak tercatat');
+        }
+    }
+
+    #writeBeat() {
+        const late = this.nextBeatAt === null ? 0 : this.now() - this.nextBeatAt;
+        this.nextBeatAt = (this.nextBeatAt === null ? this.now() : this.nextBeatAt) + HEARTBEAT_MS;
+        if (late > HEARTBEAT_LATE_MS) {
+            this.log.warn({ terlambatMenit: Math.round(late / 60000) }, 'denyut bot terlambat');
+        }
+
+        const nodes = this.beatNodes;
+        const customers = this.beatCustomers;
+        const ownDevices = this.beatOwnDevices;
+        this.beatNodes = freshNodes();
+        this.beatCustomers = 0;
+        this.beatOwnDevices = 0;
+
+        const line = {
+            keadaan: this.state,
+            tersambungMenit: this.connectedAt ? Math.round((this.now() - this.connectedAt) / 60000) : null,
+            node: nodes,
+            nodeTerakhir: toIso(this.lastNodeAt),
+            pesanTerakhir: toIso(this.lastMessageNodeAt),
+            pelangganTerakhir: settingIso(getSetting('incoming:last_at')),
+            pelanggan: customers,
+            perangkat: ownDevices,
+            kunciSekaliPakai: this.prekeys.jumlah,
+            kunciPada: toIso(this.prekeys.pada),
+            antreanKeluar: pendingDeliveries(this.key).length,
+            antreanMasuk: incomingRows(this.key).length,
+            botAktif: isBotActive(),
+        };
+
+        try { noteBeat({ pada: new Date(this.now()).toISOString(), keadaan: this.state }); } catch (error) { this.log.info({ err: error.message }, 'denyut bot tidak tersimpan'); }
+        this.log.info(line, 'denyut bot');
+    }
+
+    #countNode(frame) {
+        if (!frame || frame instanceof Uint8Array) return;
+        const tag = String(frame.tag ?? '');
+        if (!tag) return;
+
+        this.lastNodeAt = this.now();
+        if (tag === 'message') {
+            this.lastMessageNodeAt = this.lastNodeAt;
+            this.#persistLastMessageNode();
+            if (this.silenceAlerted) {
+                this.silenceAlerted = false;
+                queueSilenceRecovery(this.lastMessageNodeAt);
+            }
+        }
+
+        const bucket = NODE_TAGS.includes(tag) ? tag : 'lain';
+        this.nodes[bucket] = (this.nodes[bucket] ?? 0) + 1;
+        this.beatNodes[bucket] = (this.beatNodes[bucket] ?? 0) + 1;
+    }
+
+    #persistLastMessageNode() {
+        if (this.lastNodeSavedAt && this.now() - this.lastNodeSavedAt < 60000) return;
+        this.lastNodeSavedAt = this.now();
+        try { setSetting(LAST_NODE_SETTING, new Date(this.lastNodeSavedAt).toISOString().slice(0, 19).replace('T', ' ')); } catch (error) { this.log.info({ err: error.message }, 'waktu pesan WhatsApp terakhir tidak tersimpan'); }
+    }
+
+    #checkSilence() {
+        if (this.state !== 'connected') return;
+        try {
+            this.#queueSilenceNoticeIfDue();
+            checkSilence([this], this.log, this.now());
+        } catch (error) {
+            this.log.info({ err: error.message }, 'pemeriksaan pesan diam terhenti');
+        }
+    }
+
+    #queueSilenceNoticeIfDue() {
+        const at = this.now();
+        if (this.state !== 'connected' || this.lastMessageNodeAt === null) return;
+        if (at - this.lastMessageNodeAt < SILENCE_NOTICE_MS) return;
+        const date = new Date(at);
+        if (!inWindow(localClock(date, config.bot.timezone).minutes, SILENCE_FROM, SILENCE_UNTIL)) return;
+        if (getSetting('incoming:last_day') !== localDateString(date, config.bot.timezone)) return;
+        if (!silenceNoticeAllowed(at)) return;
+
+        const queued = queueSilenceNotice({ since: this.lastMessageNodeAt, keyState: keyStatus()[0]?.state ?? null, at });
+        if (!queued) return;
+        this.silenceAlerted = true;
+        this.log.info({ sejak: shopClock(this.lastMessageNodeAt) }, 'pemilik dikabari: bot tersambung tetapi tidak menerima pesan');
+    }
+
+    #topUpPreKeys() {
+        const socket = this.socket;
+        if (this.state !== 'connected' || !socket || this.prekeyRunning) return;
+        this.prekeyRunning = true;
+        ensurePreKeys({ socket, log: this.log }).then((result) => {
+            if (!result?.ok || result.count === null) return;
+            this.prekeys = { jumlah: result.count, pada: this.now(), diunggah: result.uploaded || this.prekeys.diunggah };
+        }).catch((error) => this.log.info({ err: error.message }, 'pemeriksaan kunci sekali pakai terhenti')).finally(() => {
+            this.prekeyRunning = false;
+        });
+    }
+
     #learnOwnLid(me) {
         setOwnIdentity(me ?? {});
     }
@@ -541,6 +840,15 @@ export class Session {
         const own = [this.socket?.user?.id, this.socket?.user?.lid].filter(Boolean).map(userOf);
 
         return own.includes(userOf(jid)) && !jid.endsWith('@g.us');
+    }
+
+    #likelyAutoOwn(pending) {
+        const jid = conversationJid(pending?.key?.remoteJid ?? '');
+        if (!jid) return { auto: false, reason: null };
+
+        const reason = storeMessageLooksAuto(this.key, jid, pending?.since ?? this.now());
+
+        return { auto: Boolean(reason), reason };
     }
 
 
@@ -703,7 +1011,7 @@ export class Session {
 
     async stop() {
         clearInterval(this.inboxTimer);
-        clearInterval(this.intakeTimer);
+        this.#stopTimers();
         this.healing.stop();
         clearTimeout(this.connectionTimer);
         ++this.generation;
@@ -734,6 +1042,7 @@ export class Session {
 
     async logout() {
         clearInterval(this.inboxTimer);
+        this.#stopTimers();
         this.healing.stop();
         clearTimeout(this.connectionTimer);
         ++this.generation;

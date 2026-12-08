@@ -17,10 +17,13 @@ export const completeIncoming = (sessionKey, ids = []) => {
     for (const id of ids) run('DELETE FROM incoming_queue WHERE session_key = ? AND message_id = ?', [sessionKey, id]);
 };
 export const cancelIncoming = (sessionKey, jid) => run('DELETE FROM incoming_queue WHERE session_key = ? AND jid = ?', [sessionKey, jid]);
-export const inboxExpired = (row, at = Date.now()) => at - Date.parse(row.created_at.replace(' ', 'T') + 'Z') >= 15 * 60000 || row.attempts >= 5;
+export const inboxExpired = (row, at = Date.now()) => at - Date.parse(row.created_at.replace(' ', 'T') + 'Z') >= MAX_AGE_MS || row.attempts >= MAX_ATTEMPTS;
 export const beginIncoming = (sessionKey, ids) => {
     for (const id of ids) run('UPDATE incoming_queue SET attempts = attempts + 1 WHERE session_key = ? AND message_id = ?', [sessionKey, id]);
 };
+export const MAX_ATTEMPTS = 5;
+export const MAX_AGE_MS = 15 * 60000;
+
 export function deferIncoming(sessionKey, ids, error, retryAfterMs = 0) {
     const rows = incomingRows(sessionKey).filter((row) => ids.includes(row.message_id));
     const delay = Math.max(retryAfterMs, Math.min(180000, 15000 * 2 ** Math.min(Math.max(0, (rows[0]?.attempts ?? 1) - 1), 4)));
@@ -29,4 +32,6 @@ export function deferIncoming(sessionKey, ids, error, retryAfterMs = 0) {
         run('UPDATE incoming_queue SET next_attempt_at = ?, last_error = ? WHERE session_key = ? AND message_id = ?',
             [next, String(error ?? 'proses tertunda').slice(0, 500), sessionKey, row.message_id]);
     }
+
+    return { delay, attempt: Math.max(1, rows[0]?.attempts ?? 1), attempts: MAX_ATTEMPTS, messages: rows.length };
 }

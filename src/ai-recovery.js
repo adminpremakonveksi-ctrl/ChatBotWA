@@ -12,9 +12,11 @@ export const PROBE_EVERY_MS = 5 * 60000;
 
 const probeSchema = z.object({ ok: z.boolean() });
 const probeState = { at: 0 };
+const recovery = { failureAt: null };
 
 export const resetProbe = () => {
     probeState.at = 0;
+    recovery.failureAt = null;
 };
 
 export const aiIsUsable = () => ollamaEnabled() && Boolean(currentKey()) && lastOllamaCall()?.ok !== false;
@@ -47,9 +49,21 @@ export async function probeAi({ fetchImpl, now = Date.now() } = {}) {
 export async function healAi({ fetchImpl, now = Date.now() } = {}) {
     if (!needsProbe()) return { probe: 'tidak perlu', released: 0 };
 
+    if (lastOllamaCall()?.ok === false) recovery.failureAt ??= Date.parse(lastOllamaCall().at) || now;
     const probe = await probeAi({ fetchImpl, now });
+    if (probe === 'gagal') {
+        recovery.failureAt ??= now;
 
-    return { probe, released: probe === 'ok' ? recoverAiHandovers() : 0 };
+        return { probe, released: 0 };
+    }
+    if (probe !== 'ok') return { probe, released: 0 };
+
+    const minutes = recovery.failureAt === null ? null : Math.max(0, Math.round((now - recovery.failureAt) / 60000));
+    const released = recoverAiHandovers();
+    recovery.failureAt = null;
+    if (minutes !== null) log.info({ menit: minutes, released }, `AI sudah bisa dipakai lagi setelah ${minutes} menit`);
+
+    return { probe, released };
 }
 
 export function startAiRecovery() {

@@ -172,6 +172,18 @@ test('after a 405 the next attempt forces a fresh version lookup, the failure sa
         assert.equal(asked[1].force, true, 'the lookup is forced after a 405');
         assert.equal(entries.filter((entry) => entry[2] === 'versi WhatsApp Web yang dipakai').length, 1, 'the same version is not announced twice');
 
+        const refused = entries.filter((entry) => /^WhatsApp menolak sambungan sejak \d{2}\.\d{2}\.\d{2} \(\d+ kali, \d+ menit\)$/.test(String(entry[2] ?? '')));
+        assert.ok(refused.length >= 1, 'the 405 refusals say since when, how many times and for how long');
+        assert.equal(refused[0][1].kode, 405);
+        assert.equal(refused[0][1].kali, 1);
+        assert.equal(refused[0][1].menit, 0);
+
+        const refreshed = entries.find((entry) => /^versi WhatsApp Web disegarkan karena kode 405: versi /.test(String(entry[2] ?? '')));
+        assert.ok(refreshed, 'the forced version refresh says which version and where it came from');
+        assert.equal(refreshed[1].versi, '2.3000.1057583332');
+        assert.equal(refreshed[1].sumber, 'web.whatsapp.com');
+        assert.match(String(refreshed[2]), /\(sumber web\.whatsapp\.com\)$/);
+
         for (let i = 0; i < 100 && !session.socket; i++) await new Promise((resolve) => setTimeout(resolve, 10));
         ev.emit('connection.update', { connection: 'open' });
         await new Promise(setImmediate);

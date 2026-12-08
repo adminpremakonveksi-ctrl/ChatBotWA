@@ -106,6 +106,7 @@ test('CS typing from the phone stops the bot for that customer', async () => {
     for (const { id } of wa.sent) bot.onOwnMessage(SESSION, { jid, id });
     assert.equal(store.loadConversation(SESSION, jid).step, 'awaiting_product');
 
+    run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = ? AND jid = ? AND direction = 'in'`, [SESSION, jid]);
     bot.onOwnMessage(SESSION, { jid, id: 'PHONE-1' });
     assert.equal(store.loadConversation(SESSION, jid).step, 'handed_over');
 
@@ -121,7 +122,9 @@ test('a CS reply during a pending batch cancels it', async () => {
     const wa = fakeTransport();
     const jid = '6285555@s.whatsapp.net';
 
+    store.saveConversation(SESSION, jid, { step: 'chat' });
     bot.onIncoming(SESSION, wa, { jid, id: 'd1', text: 'halo' });
+    run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = ? AND jid = ? AND direction = 'in'`, [SESSION, jid]);
     bot.onOwnMessage(SESSION, { jid, id: 'PHONE-2' });
     await wait(40);
     await bot.drain();

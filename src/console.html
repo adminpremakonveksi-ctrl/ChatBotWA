@@ -629,6 +629,11 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           <p class="hint" id="startText">Mengecek internet, jam PC, WhatsApp, AI dan versi bot…</p>
           <div id="startList"></div>
         </div>
+        <div class="card" id="netCard">
+          <div class="row"><h3 style="flex:1">Jaringan</h3><span class="small muted" id="netWhen"></span></div>
+          <p class="hint" id="netText">Internet, WhatsApp, AI dan jam komputer menurut pemeriksaan bot sendiri.</p>
+          <div id="netList"></div>
+        </div>
         <div class="who-banner wait hidden" id="crashNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
         <div class="who-banner wait hidden" id="relinkNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
         <div class="who-banner cs hidden" id="handoverNote" role="status" style="border-radius:12px;margin-bottom:12px;flex-direction:column;align-items:flex-start;gap:4px"></div>
@@ -815,7 +820,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
                 <div class="keyhead"><b>Kunci</b><span class="keystate" id="aiKeyState">! Belum dipasang</span></div>
                 <div class="keymeta small muted" id="aiKeyMeta"></div>
                 <div class="keyissue small hidden" id="aiKeyIssue"><span id="aiKeyIssueText"></span><details class="tbl"><summary>Detail teknis</summary><pre id="aiKeyIssueRaw"></pre></details></div>
-                <div class="keyedit" id="aiKeyEditArea" data-open="true"><div><p class="small muted keyhelp">Tempel kunci lengkap, lalu tekan Simpan di bagian bawah.</p><input class="f" type="password" name="aiKey1" placeholder="Tempel kunci dari ollama.com" aria-label="Kunci Ollama" autocomplete="off"></div></div>
+                <div class="keyedit" id="aiKeyEditArea" data-open="true"><div><p class="small muted keyhelp">Tempel kunci lengkap, lalu tekan Simpan di bagian bawah.</p><input class="f" type="password" name="aiKey1" placeholder="Tempel kunci dari ollama.com" aria-label="Kunci Ollama" autocomplete="new-password" autocapitalize="off" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore data-bwignore data-form-type="other"></div></div>
               </div>
               <div class="keyactions">
                 <button type="button" class="btn sm hidden" id="aiKeyEdit" aria-label="Ganti kunci">Ganti</button>
@@ -883,7 +888,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
             <details class="explain"><summary>Penjelasan</summary><p>Hemat token: prompt jadi sekitar sepertiga lebih pendek, jadi saldo lebih awet. Kalau AI merasa datanya kurang, ia otomatis diulang dengan data lengkap. Matikan kalau jawaban terasa kurang lengkap.</p></details>
           </div>
 
-          <div class="aisave" role="region" aria-label="Simpan pengaturan AI"><span class="aisave-note hidden" id="aiDirty" role="status">Ada perubahan yang belum disimpan</span><button class="btn primary">Simpan</button></div>
+          <div class="aisave" role="region" aria-label="Simpan pengaturan AI"><span class="aisave-note hidden" id="aiDirty" role="status">Ada perubahan yang belum disimpan</span><button class="btn primary" id="aiSave" type="submit">Simpan</button></div>
         </form>
       </section>
 
@@ -909,7 +914,9 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
               <div class="small" id="hoursSentence"></div>
               <div class="small muted" id="hoursNow"></div>
             </div>
-            <label>Bot diam setelah diserahkan ke CS<small>Setelah itu pelanggan disapa bot lagi.</small></label>
+            <label>Bot diam setelah CS membalas<small>Dihitung dari balasan CS terakhir di chat itu. Setelah itu bot menjawab lagi, jadi balasan CS sore tidak membungkam bot malam.</small></label>
+            <div class="inline"><input class="f" type="number" name="csReplyQuietMinutes" min="5" max="1440" style="width:90px" required><span>menit</span></div>
+            <label>Bot diam setelah diserahkan ke CS<small>Untuk serah-terima yang bukan balasan CS. Setelah itu pelanggan disapa bot lagi.</small></label>
             <div class="inline"><input class="f" type="number" name="handoverHours" min="1" max="168" style="width:90px" required><span>jam</span></div>
             <label>Lama menunggu jawaban lanjutan<small>Mis. list ukuran yang baru dikirim beberapa hari setelah size chart. Selama ini chat tidak ditutup; lewat dari ini pelanggan disapa dari awal lagi.</small></label>
             <div class="inline"><input class="f" type="number" name="detailWaitDays" min="1" max="60" style="width:90px" required><span>hari</span></div>
@@ -1196,7 +1203,7 @@ $('#helpClose').onclick = () => $('#helpPanel').classList.add('hidden');
 
 const SUBS = { ringkasan:'Keadaan bot hari ini', percakapan:'Chat pelanggan dan siapa yang menangani', coba:'Coba bot tanpa mengirim apa pun', template:'Kata pembuka dan pesan otomatis', produk:'Daftar produk dan detail untuk Mawar', pengetahuan:'Info toko dan tanya-jawab', promo:'Promo resmi yang boleh dijelaskan AI', ai:'Kunci, model, dan cara bicara AI', statistik:'Pesan, jam ramai, dan alur percakapan', media:'Katalog dan size chart yang dikirim bot', pengaturan:'Jam jaga, rekap, dan backup', log:'Riwayat kerja bot untuk pemeriksaan' };
 const TITLES ={ ringkasan:'Ringkasan', percakapan:'Percakapan', coba:'Coba bot', template:'Sapaan & pesan', produk:'Produk', pengetahuan:'Pengetahuan', promo:'Promo', ai:'Atur AI', statistik:'Statistik', media:'Media', pengaturan:'Pengaturan', log:'Log' };
-const AI_TEMPLATE_KEYS = new Set(['greetKnown', 'welcome', 'greetUnknown', 'waitForCs', 'socials', 'handoverNotice', 'voiceNote', 'catalogLink', 'sizeChartWhich', 'sizeChartMissing', 'sizeChartLink', 'sizeChartNote']);
+const AI_TEMPLATE_KEYS = new Set(['greetKnown', 'welcome', 'greetUnknown', 'askName', 'waitForCs', 'socials', 'handoverNotice', 'confirmCs', 'confirmCsAgain', 'clarifyIntent', 'retypeMessage', 'voiceNote', 'catalogLink', 'sizeChartWhich', 'sizeChartMissing', 'sizeChartLink', 'sizeChartNote']);
 const pageForMode = (p) => ['pola', 'latih'].includes(p) ? 'pengetahuan' : p;
 const visibleTemplates = (items) => items.filter((t) => AI_TEMPLATE_KEYS.has(t.key));
 let uiMode = null;
@@ -1308,7 +1315,7 @@ document.getElementById('startRecheck')?.addEventListener('click', () => { $('#s
 async function loadHealed() {
   const { items } = await api('/heal/summary?hours=24');
   $('#healBox').classList.toggle('hidden', !items.length);
-  $('#healList').innerHTML = items.map((h) => `<div class="heal-row"><b>${esc(utc(h.at).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }))}</b><span>✓ ${esc(h.action)}</span></div>`).join('');
+  $('#healList').innerHTML = `<p class="small muted">${num(items.length)} pemulihan otomatis dalam 24 jam terakhir.</p>${items.map((h) => `<div class="heal-row"><b>${esc(utc(h.at).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }))}</b><span>✓ ${esc(h.action)}</span></div>`).join('')}`;
 }
 async function loadIssues() {
   loadHealed().catch(() => {});
@@ -1330,6 +1337,20 @@ function renderUpdateLine(i) {
   if (last) parts.push(last.ok ? `pembaruan ${esc(last.sha)} berhasil ${esc(whenText(last.time))}` : `pembaruan ${esc(last.sha)} gagal, kembali ke versi lama ${esc(whenText(last.time))}`);
   $('#updateLine').innerHTML = 'Versi: ' + parts.join(' · ');
 }
+function renderNetwork(n) {
+  const card = $('#netCard');
+  if (!card || !n) return;
+  $('#netWhen').textContent = n.checkedAt ? 'dicek ' + new Date(n.checkedAt).toLocaleTimeString('id-ID', { hour:'2-digit', minute:'2-digit' }) : 'belum diperiksa';
+  $('#netText').textContent = n.kesimpulan || 'belum diperiksa';
+  const rows = [
+    [n.internet === 'ada', 'Internet', n.internet || 'belum dicek'],
+    [n.whatsapp === 'terjangkau', 'WhatsApp', n.whatsapp || 'belum dicek'],
+    [n.ai === 'terjangkau', 'AI', n.ai || 'belum dicek'],
+    [n.clock?.text === 'jam komputer benar', 'Jam komputer', n.clock?.text || 'belum bisa dibandingkan'],
+  ];
+  $('#netList').innerHTML = rows.map(([ok, label, detail]) => `<div class="check"><span class="mark ${ok ? 'ok' : 'no'}">${ok ? '✓' : '!'}</span><div><div>${label}</div><div class="small muted">${esc(detail)}</div></div></div>`).join('');
+  card.style.borderColor = rows.some(([ok]) => !ok) ? 'var(--warn)' : '';
+}
 async function loadRingkasan() {
   loadStartChecks(false).catch(() => {});
   loadIssues().catch(() => {});
@@ -1346,6 +1367,7 @@ async function loadRingkasan() {
   $('#heroBadge').style.background = main?.connected ? 'var(--good)' : 'var(--warn)';
   if (info.forceMode) $('#heroText').textContent += ` (BOT_FORCE=${info.forceMode})`;
   renderUpdateLine(info);
+  renderNetwork(info.network);
 
   const today = a.daily[a.daily.length - 1];
   const rate = a.recognisedRate;
@@ -1448,12 +1470,19 @@ function renderHandovers(i) {
   const box = $('#handoverNote');
   const list = i.handovers ?? [];
   const last = i.lastIncomingAt ? whenText(i.lastIncomingAt) : null;
-  box.classList.toggle('hidden', !list.length && !last);
-  if (!list.length && !last) return;
+  const lastNode = i.lastMessageNodeAt ? whenText(i.lastMessageNodeAt) : null;
+  box.classList.toggle('hidden', !list.length && !last && !lastNode && !((i.confirmations?.tanya ?? 0) + (i.confirmations?.ya ?? 0) + (i.confirmations?.tidak ?? 0) + (i.confirmations?.kedaluwarsa ?? 0)));
+  if (box.classList.contains('hidden')) return;
   const total = list.reduce((sum, row) => sum + row.n, 0);
   const head = list.length ? '<b>' + esc(String(total)) + ' chat diserahkan ke CS dalam 24 jam terakhir</b><span>' + list.map((row) => esc(String(row.n)) + ' chat: ' + esc(row.text)).join('<br>') + '</span>' : '';
-  const incoming = last ? '<span class="small">Pesan pelanggan terakhir yang masuk ke bot: ' + esc(last) + '. Kalau di HP toko ada pesan pelanggan yang lebih baru dari ini, pesannya belum sampai ke bot: tekan "Nyalakan ulang bot" di Pengaturan dan kirim teks galat ke developer.</span>' : '';
-  box.innerHTML = head + incoming;
+  const c = i.confirmations ?? {};
+  const confirm = (c.tanya ?? 0) + (c.ya ?? 0) + (c.tidak ?? 0) + (c.kedaluwarsa ?? 0) > 0
+    ? '<span class="small">Tanya izin serah-terima ke CS dalam 24 jam: ' + esc(String(c.tanya ?? 0)) + ' kali, dijawab ya ' + esc(String(c.ya ?? 0)) + ', tidak ' + esc(String(c.tidak ?? 0)) + ', tidak dijawab ' + esc(String(c.kedaluwarsa ?? 0)) + '. Yang tidak dijawab ditandai "perlu dibalas CS (belum dikonfirmasi)" di Percakapan dan rekap.</span>'
+    : '';
+  const incoming = lastNode || last
+    ? '<span class="small">Pesan WhatsApp terakhir yang sampai ke bot: ' + esc(lastNode || 'belum ada') + '. Pesan pelanggan terakhir: ' + esc(last || 'belum ada') + '. Kalau di HP toko ada pesan pelanggan yang lebih baru dari ini, pesannya belum sampai ke bot: tekan "Nyalakan ulang bot" di Pengaturan; kalau masih belum masuk sepuluh menit kemudian, kirim log ke developer sebelum menautkan ulang.</span>'
+    : '';
+  box.innerHTML = head + confirm + incoming;
 }
 function renderRelink(r) {
   const box = $('#relinkNote');
@@ -1487,6 +1516,7 @@ const WHO = {
   cs: { icon: '💬', label: 'Ditangani CS', pill: 'quiet' },
 };
 function whoPill(c) {
+  if (c.cs_needed) return `<span class="pill warn"><b>🙋 Perlu dibalas CS</b> · ${esc(c.cs_needed)}</span>`;
   const w = WHO[whoHas(c)];
   const why = whoHas(c) === 'bot' ? (STEP_LABEL[c.step] || c.step) : (c.handover_short || c.handover_reason || '');
   return `<span class="pill ${w.pill}"><b>${w.icon} ${w.label}</b>${why ? ' · ' + esc(why) : ''}</span>`;
@@ -1520,7 +1550,9 @@ function csNotes(c) {
 }
 function whoBanner(c) {
   const who = whoHas(c), w = WHO[who];
-  const why = who === 'bot'
+  const why = c.cs_needed
+    ? `Bot sudah menanyakan izin serah-terima dan pelanggan belum menjawab jelas. <b>CS perlu membalas</b>: ${esc(c.cs_needed)}.`
+    : who === 'bot'
     ? (info && info.botActive === false
       ? `Bot menangani chat ini hanya di jam aktifnya, dan sekarang di luar jam aktif. Pesan baru menunggu CS sampai bot aktif lagi.`
       : `Bot sedang menangani · ${esc(STEP_LABEL[c.step] || c.step)}. CS tidak perlu membalas dulu.`)
@@ -2484,13 +2516,22 @@ async function loadAi() {
   renderAi(await api('/ai'));
   try { renderUsage(await api('/ai/usage')); } catch (err) { renderUsage(null); }
 }
+const keyTail = (value) => value ? '••••' + String(value).trim().slice(-4) : '';
 $('#aiForm').addEventListener('input', () => setAiDirty(true));
 $('#aiForm').onsubmit = async (e) => {
   e.preventDefault();
-  const f = e.target, body = { model: f.aiModel.value, host: f.aiHost.value, chatPrompt: f.aiChatPrompt.value, chatExamples: f.aiChatExamples.value, perCustomer: f.aiPerCustomer.value, total: f.aiTotal.value, timeoutSeconds: f.aiTimeout.value, trimKnowledge: f.aiTrim.checked, rewrite: f.aiRewrite.checked };
-  if (f.aiKey1.value.trim()) body.aiKey1 = f.aiKey1.value;
+  const f = e.target, button = $('#aiSave');
+  if (button.disabled) return;
+  const body = { model: f.aiModel.value, host: f.aiHost.value, chatPrompt: f.aiChatPrompt.value, chatExamples: f.aiChatExamples.value, perCustomer: f.aiPerCustomer.value, total: f.aiTotal.value, timeoutSeconds: f.aiTimeout.value, trimKnowledge: f.aiTrim.checked, rewrite: f.aiRewrite.checked };
+  const nextKey = f.aiKey1.value.trim();
+  if (nextKey && lastAi?.keySource) {
+    if (!confirm(`Ganti kunci ${keyTail(lastAi.keyMasked)} menjadi ${keyTail(nextKey)}?`)) return;
+  }
+  if (nextKey) body.aiKey1 = f.aiKey1.value;
+  button.disabled = true;
   try { const saved = await api('/ai', { method:'PUT', body: JSON.stringify(body) }); keyEditing = false; setAiDirty(false); renderAi(saved); f.aiKey1.value = ''; toast('Pengaturan AI tersimpan dan langsung berlaku'); loadStatus(); }
-  catch (err) {                                 }
+  catch (err) { toast('Belum tersimpan: ' + err.message); }
+  finally { button.disabled = false; }
 };
 function showBalance(b) {
   renderBalance(b);
@@ -2564,7 +2605,7 @@ async function loadPengaturan() {
   $$('#backupSuggest [data-dir]').forEach((b) => b.onclick = () => { $('#backupForm [name=backupDir]').value = b.dataset.dir; });
   if (!settingsLoaded || !document.activeElement?.closest('form')) {
     const set = (form, name, v) => { const el = $(`${form} [name=${name}]`); if (el) el.value = v ?? ''; };
-    for (const n of ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'detailWaitDays']) set('#settingsForm', n, values[n]);
+    for (const n of ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays']) set('#settingsForm', n, values[n]);
     set('#settingsForm', 'holidays', (values.holidays || []).map((h) => `${h.from}${h.to !== h.from ? ' - ' + h.to : ''}${h.label ? ' ' + h.label : ''}`).join('\n'));
     $('#settingsForm [name=autoUpdate]').checked = values.autoUpdate !== false;
     set('#recapForm', 'recapTo', (values.recapTo || []).map((n) => '0' + n.slice(2)).join(', '));
@@ -2603,7 +2644,7 @@ async function saveForm(form, fields) {
   catch (err) { toast('Belum tersimpan: ' + err.message); }
   finally { btn.disabled = false; }
 }
-$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'detailWaitDays', 'holidays', 'autoUpdate']); };
+$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays', 'holidays', 'autoUpdate']); };
 $('#recapForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['recapTo', 'recapAt', 'alertsOn']); };
 $('#backupForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['backupDir']); };
 $('#autoForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['autoMessages']); };

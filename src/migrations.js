@@ -678,6 +678,61 @@ CREATE TABLE IF NOT EXISTS ai_scenarios (
             db.exec(`UPDATE conversations SET introduced_at = COALESCE(last_message_at, created_at, datetime('now')) WHERE step <> 'new' AND introduced_at IS NULL`);
         },
     },
+    {
+        id: '032_names_are_not_questions',
+        up(db) {
+            const insert = db.prepare(`INSERT OR IGNORE INTO word_lists (list, word, value, source, created_at) VALUES ('bukan_nama', ?, NULL, 'bawaan', ?)`);
+            for (const word of ['berapa', 'berapaan', 'apa', 'apaan', 'bagaimana', 'gimana', 'kapan', 'dimana', 'siapa', 'kenapa', 'mengapa', 'bisa', 'boleh', 'rekomendasikan', 'rekomendasi', 'tolong', 'minta', 'mau', 'ingin', 'tanya', 'tanyakan', 'pesan', 'order', 'custom', 'desain', 'design', 'katalog', 'harga', 'ongkir', 'promo', 'diskon', 'stok', 'ready', 'halo', 'hai', 'hallo', 'selamat', 'pagi', 'siang', 'sore', 'malam', 'salam', 'oke', 'ok', 'siap', 'baik', 'iya', 'ya', 'tidak', 'gak', 'nggak', 'makasih', 'terima', 'kasih', 'kak', 'kakak', 'min', 'admin', 'cs', 'mas', 'mbak', 'pak', 'bu', 'ibu', 'bapak', 'gan', 'woy', 'kaos', 'jersey', 'kemeja', 'jaket', 'rompi', 'seragam', 'topi', 'lanyard', 'hoodie', 'polo', 'almamater', 'pdh', 'pdl']) {
+                if (db.prepare('SELECT 1 FROM seed_removed WHERE kind = ? AND value = ?').get('word:bukan_nama', word)) continue;
+                insert.run(word, stamp());
+            }
+
+            db.prepare(`UPDATE conversations SET name = NULL WHERE TRIM(COALESCE(name, '')) <> '' AND instr(TRIM(name), ' ') = 0 AND LOWER(TRIM(name)) IN (SELECT word FROM word_lists WHERE list = 'bukan_nama')`).run();
+        },
+    },
+    {
+        id: '033_cs_reply_lock_minutes',
+        up(db) {
+            db.prepare(`UPDATE conversations
+                SET step = CASE WHEN COALESCE(NULLIF(name, ''), NULLIF(product, ''), NULLIF(order_info, ''), NULLIF(notes, '')) IS NULL THEN 'new' ELSE 'chat' END,
+                    handed_over_at = NULL, handover_reason = NULL, misses = 0
+                WHERE step = 'handed_over' AND handover_reason = 'CS membalas'
+                  AND (handed_over_at IS NULL OR handed_over_at <= datetime('now', '-60 minutes'))`).run();
+        },
+    },
+    {
+        id: '034_customer_confirmation',
+        up(db) {
+            for (const [column, type] of [
+                ['confirm_cs_since', 'TEXT'],
+                ['confirm_cs_reason', 'TEXT'],
+                ['confirm_cs_asks', 'INTEGER DEFAULT 0'],
+                ['confirm_cs_asked_at', 'TEXT'],
+                ['cs_needed', 'TEXT'],
+                ['clarify_count', 'INTEGER DEFAULT 0'],
+                ['clarify_topic', 'TEXT'],
+                ['retype_at', 'TEXT'],
+            ]) {
+                if (!hasColumn(db, 'conversations', column)) db.exec(`ALTER TABLE conversations ADD COLUMN ${column} ${type}`);
+            }
+        },
+    },
+    {
+        id: '035_release_holds_that_were_never_cs',
+        up(db) {
+            const back = `step = CASE WHEN COALESCE(NULLIF(name, ''), NULLIF(product, ''), NULLIF(order_info, ''), NULLIF(notes, '')) IS NULL THEN 'new' ELSE 'chat' END, handed_over_at = NULL, handover_reason = NULL, misses = 0`;
+
+            db.prepare(`UPDATE conversations SET ${back} WHERE step = 'handed_over' AND handover_reason = 'pesan perangkat toko belum terbaca'`).run();
+            db.prepare(`UPDATE conversations SET ${back}
+                WHERE step = 'handed_over' AND handover_reason = 'CS membalas'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM message_log m
+                      WHERE m.session_key = conversations.session_key AND m.jid = conversations.jid AND m.direction = 'cs'
+                        AND COALESCE(m.text, '') NOT LIKE '%Narahubung Prema Konveksi%'
+                        AND COALESCE(m.text, '') NOT LIKE '%customer service online kembali%'
+                  )`).run();
+        },
+    },
 ];
 
 export function addAwayMessage(db) {

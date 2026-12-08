@@ -196,6 +196,8 @@ test('CS takeover cancels queued customer replies; customer retry outside active
     const jid = '628112@s.whatsapp.net';
     const wa = transport(async () => { throw new Error('Connection Closed'); });
     const bot = new Bot({ isActive: () => true, classify: async () => ({ intent: 'greeting', extras: [], source: 'rules' }) });
+    store.logMessage({ sessionKey: 'utama', jid, direction: 'in', waMessageId: 'old-in', text: 'halo' });
+    run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = 'utama' AND jid = ? AND direction = 'in'`, [jid]);
     await assert.rejects(bot.handle('utama', wa, jid, { texts: ['halo'] }));
     assert.ok(pendingDeliveries('utama').length);
     let sent = 0;

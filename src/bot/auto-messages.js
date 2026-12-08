@@ -1,8 +1,10 @@
-import { config } from '../config.js';
-import { all, getSetting, run, setSetting } from '../db.js';
+import { all, get, getSetting, run, setSetting } from '../db.js';
+import { isLid, lidJidOf, pnJidOf } from '../lid.js';
 import { AUTO_MESSAGES_KEY as KEY, SEED_AWAY_MESSAGE } from '../seeds.js';
 import { normalise } from '../text.js';
+import { csQuietMinutes } from './handover-reasons.js';
 import { fillText, TEMPLATES } from './replies.js';
+import { loadConversation } from './store.js';
 
 
 export const DEFAULT_AUTO_MESSAGES = [TEMPLATES.welcome.text, SEED_AWAY_MESSAGE];
@@ -35,7 +37,12 @@ const words = (text) => new Set(normalise(text).trim().split(' ').filter((w) => 
 
 const SIMILAR = 0.7;
 
+const AUTO_MARKERS = [/narahubung prema konveksi/i, /customer service online kembali/i];
+
 export function isAutoMessage(text) {
+    const raw = String(text ?? '');
+    if (AUTO_MARKERS.some((pattern) => pattern.test(raw))) return true;
+
     const mine = words(text);
 
     if (mine.size < 4) return false;
@@ -68,7 +75,7 @@ export function releaseAutoHandovers({ sessionKey = null, jid = null } = {}) {
         const typed = all(
             `SELECT text FROM message_log
              WHERE session_key = ? AND jid = ? AND direction = 'cs' AND created_at >= datetime(?, ?)`,
-            [c.session_key, c.jid, c.handed_over_at, `-${Number(config.bot.handoverHours) || 24} hours`],
+            [c.session_key, c.jid, c.handed_over_at, `-${csQuietMinutes()} minutes`],
         );
 
         if (!typed.length || !typed.every((m) => isAutoMessage(m.text ?? ''))) continue;
@@ -82,4 +89,45 @@ export function releaseAutoHandovers({ sessionKey = null, jid = null } = {}) {
     }
 
     return released;
+}
+
+const AUTOMATION_WINDOW_MS = 120000;
+
+const aliasesOf = (jid) => {
+    const aliases = [jid];
+    for (const other of [pnJidOf(jid), lidJidOf(jid)]) {
+        if (other && !aliases.includes(other)) aliases.push(other);
+    }
+
+    return aliases;
+};
+
+const inAliases = (sessionKey, jid, direction, tail) => {
+    const aliases = aliasesOf(jid);
+    const marks = aliases.map(() => '?').join(', ');
+
+    return get(
+        `SELECT ${tail} FROM message_log WHERE session_key = ? AND jid IN (${marks}) AND direction = ? ORDER BY id DESC LIMIT 1`,
+        [sessionKey, ...aliases, direction],
+    );
+};
+
+const csReplyExists = (sessionKey, jid) => Boolean(inAliases(sessionKey, jid, 'cs', '1 AS found'));
+
+const lastCustomerMessage = (sessionKey, jid) => inAliases(sessionKey, jid, 'in', 'created_at');
+
+const mappingUnknown = (jid) => isLid(jid) && !pnJidOf(jid);
+
+export function storeMessageLooksAuto(sessionKey, jid, at = Date.now(), { readable = false } = {}) {
+    if (readable && csReplyExists(sessionKey, jid)) return null;
+
+    const last = lastCustomerMessage(sessionKey, jid);
+    if (!last?.created_at) return mappingUnknown(jid) ? null : 'chat baru';
+
+    const arrivedAt = Date.parse(`${String(last.created_at).replace(' ', 'T')}Z`);
+    if (!Number.isFinite(arrivedAt) || at - arrivedAt > AUTOMATION_WINDOW_MS) return null;
+
+    const conversation = loadConversation(sessionKey, jid, new Date(at));
+
+    return conversation.step === 'new' ? 'chat baru' : 'dalam 120 detik setelah pesan pelanggan';
 }

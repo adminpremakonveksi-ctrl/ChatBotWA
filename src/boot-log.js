@@ -1,6 +1,6 @@
 import os from 'node:os';
 
-export function bootFacts({ boot, version, folder, database, uptimeMinutes = Math.round(os.uptime() / 60), now = new Date() }) {
+export function bootFacts({ boot, version, folder, database, uptimeMinutes = Math.round(os.uptime() / 60), now = new Date(), lastBeat = null }) {
     const environment = {
         versi: version,
         node: process.version,
@@ -11,6 +11,7 @@ export function bootFacts({ boot, version, folder, database, uptimeMinutes = Mat
         folder,
         database,
         hentiTerakhir: boot.abrupt ? 'tanpa ditutup rapi' : 'ditutup rapi',
+        denyutTerakhir: lastBeat ? { pada: lastBeat.pada ?? null, keadaan: lastBeat.keadaan ?? null } : null,
     };
     const abrupt = boot.abrupt
         ? {

@@ -54,6 +54,7 @@ test('runtime smoke: HTTP dashboard, connected socket, incoming reply, own echo 
         await bot.drain();
         assert.deepEqual(delivered, ['Halo, saya bantu ya.']);
         assert.equal(loadConversation('runtime', jid).step, 'chat');
+        run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = 'runtime' AND jid = ? AND direction = 'in'`, [jid]);
         ev.emit('messages.upsert', { type: 'notify', messages: [{ key: { id: 'runtime-admin', remoteJid: jid, fromMe: true }, message: { conversation: 'Saya admin, saya bantu.' } }] });
         await new Promise(setImmediate);
         assert.equal(loadConversation('runtime', jid).handover_reason, 'CS membalas');

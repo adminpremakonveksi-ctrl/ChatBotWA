@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 
+import { keyStatus } from './ai-keys.js';
 import { config } from './config.js';
 import { getSetting, setSetting } from './db.js';
 import { errorsSince, latestErrorId } from './errors.js';
@@ -14,6 +15,15 @@ const MAX_ITEMS = 3;
 const SENT_KEY = 'alert:sent';
 const SEEN_KEY = 'alert:connected_at';
 export const UPDATE_NOTICE_KEY = 'update:notice_pending';
+export const SILENCE_PENDING_KEY = 'alert:silence_pending';
+export const SILENCE_RECOVERY_KEY = 'alert:silence_recovery_pending';
+export const SILENCE_SENT_KEY = 'alert:silence_sent_at';
+export const HEAL_PENDING_KEY = 'alert:heal_pending';
+export const HEAL_SENT_KEY = 'alert:heal_sent_at';
+export const SILENCE_FROM = '17:15';
+export const SILENCE_UNTIL = '23:00';
+export const SILENCE_NOTICE_MS = 40 * 60000;
+export const SILENCE_REPEAT_MS = 2 * 3600000;
 
 const state = { cursor: 0 };
 
@@ -89,6 +99,111 @@ const pendingUpdateNotice = () => {
     }
 };
 
+const moment = (value) => {
+    if (value === null || value === undefined || value === '') return null;
+    const date = typeof value === 'number' ? new Date(value) : new Date(String(value).includes('T') ? value : `${String(value).replace(' ', 'T')}Z`);
+
+    return Number.isNaN(date.getTime()) ? null : date;
+};
+
+const clockOf = (value) => {
+    const date = moment(value);
+
+    return date ? clock(date) : '-';
+};
+
+export function silenceNoticeText({ since, keyState = null } = {}) {
+    const first = `Peringatan: bot tersambung tetapi tidak menerima pesan apa pun sejak ${clockOf(since)}. Kalau ada pelanggan yang menulis di HP toko, pesannya belum sampai ke bot. Mohon balas langsung dari HP toko, dan kabari developer jamnya.`;
+    const state = keyState ?? keyStatus()[0]?.state ?? null;
+
+    return state === 'habis' ? `${first}\nCatatan: saldo Ollama juga habis, jadi isi kredit di ollama.com/plans.` : first;
+}
+
+export function silenceRecoveryText({ since } = {}) {
+    return `Bot sudah menerima pesan lagi sejak ${clockOf(since)}.`;
+}
+
+export function silenceNoticeAllowed(at = Date.now()) {
+    if (!config.recap.alerts || !config.recap.to.length) return false;
+    const last = Number(getSetting(SILENCE_SENT_KEY) || 0);
+
+    return !last || at - last >= SILENCE_REPEAT_MS;
+}
+
+export function queueSilenceNotice({ since, keyState = null, at = Date.now() } = {}) {
+    if (!silenceNoticeAllowed(at)) return false;
+    setSetting(SILENCE_PENDING_KEY, JSON.stringify({ since: moment(since)?.toISOString() ?? null, keyState, at: new Date(at).toISOString() }));
+    setSetting(SILENCE_SENT_KEY, String(at));
+
+    return true;
+}
+
+export function queueSilenceRecovery(since) {
+    setSetting(SILENCE_RECOVERY_KEY, JSON.stringify({ since: moment(since)?.toISOString() ?? null, at: new Date().toISOString() }));
+}
+
+export function queueHealWarning(text, at = Date.now()) {
+    if (!config.recap.alerts || !config.recap.to.length) return false;
+    const last = Number(getSetting(HEAL_SENT_KEY) || 0);
+    if (last && at - last < REPEAT_AFTER_MS) return false;
+    setSetting(HEAL_PENDING_KEY, JSON.stringify({ text: String(text).slice(0, 800), at: new Date(at).toISOString() }));
+    setSetting(HEAL_SENT_KEY, String(at));
+
+    return true;
+}
+
+export async function deliverHealWarning({ session, bot }, sent = []) {
+    if (!config.recap.alerts || !config.recap.to.length) return sent;
+    const pending = readPending(HEAL_PENDING_KEY);
+    if (!pending?.text) return sent;
+    try {
+        await deliver({ session, bot }, pending.text, `pulih-${pending.at}`);
+        setSetting(HEAL_PENDING_KEY, '');
+        sent.push('pemulihan');
+    } catch (error) {
+        log.info({ err: error.message }, 'kabar sambungan tidak pulih belum terkirim, dicoba lagi');
+    }
+
+    return sent;
+}
+
+const readPending = (key) => {
+    try {
+        return JSON.parse(getSetting(key) || 'null');
+    } catch {
+        return null;
+    }
+};
+
+export async function deliverSilenceNotices({ session, bot }, sent = []) {
+    if (!config.recap.alerts || !config.recap.to.length) return sent;
+    const notice = readPending(SILENCE_PENDING_KEY);
+    if (notice) {
+        try {
+            await deliver({ session, bot }, silenceNoticeText(notice), `diam-${notice.since}`);
+            setSetting(SILENCE_PENDING_KEY, '');
+            sent.push('diam');
+        } catch (error) {
+            log.info({ err: error.message }, 'kabar bot tidak menerima pesan belum terkirim, dicoba lagi');
+
+            return sent;
+        }
+    }
+
+    const recovery = readPending(SILENCE_RECOVERY_KEY);
+    if (recovery) {
+        try {
+            await deliver({ session, bot }, silenceRecoveryText(recovery), `diam-pulih-${recovery.since}`);
+            setSetting(SILENCE_RECOVERY_KEY, '');
+            sent.push('diam-pulih');
+        } catch (error) {
+            log.info({ err: error.message }, 'kabar bot menerima pesan lagi belum terkirim, dicoba lagi');
+        }
+    }
+
+    return sent;
+}
+
 async function deliver({ session, bot }, text, tag) {
     for (const number of config.recap.to) {
         const id = `3EB0${createHash('sha256').update(`${session.key}|${tag}|${number}|${text}`).digest('hex').slice(0, 28).toUpperCase()}`;
@@ -140,6 +255,9 @@ export async function checkAlerts({ manager, bot }, at = Date.now()) {
     const results = await Promise.allSettled([noticeDelivery, alertsDelivery]);
     const failure = results.find((result) => result.status === 'rejected');
     if (failure) throw failure.reason;
+
+    await deliverSilenceNotices({ session, bot }, sent);
+    await deliverHealWarning({ session, bot }, sent);
 
     state.cursor = latestErrorId();
 

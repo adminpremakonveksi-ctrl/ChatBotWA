@@ -101,6 +101,15 @@ const FIELDS = {
         get: () => config.bot.handoverHours,
         set: (v) => (config.bot.handoverHours = v),
     },
+    csReplyQuietMinutes: {
+        validate: (v) => {
+            const minutes = Number(v);
+            if (!Number.isInteger(minutes) || minutes < 5 || minutes > 1440) fail('Lama bot diam setelah balasan CS: 5-1440 menit');
+            return minutes;
+        },
+        get: () => config.bot.csReplyQuietMinutes,
+        set: (v) => (config.bot.csReplyQuietMinutes = v),
+    },
     maxMisses: {
         validate: (v) => {
             const n = Number(v);

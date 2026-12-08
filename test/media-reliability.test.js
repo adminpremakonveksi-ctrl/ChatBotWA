@@ -123,7 +123,7 @@ test('AI-selected size chart includes measurement guidance and is remembered acr
     const first = await withAi(() => chatTurn({ step: 'chat', product: 'kaos' }, { text: 'bahannya apa kak?', who: 'media-chart-state' }, { media, ask }));
     const pictureAt = first.actions.findIndex((a) => a.kind === 'size-chart');
     assert.ok(pictureAt >= 0);
-    assert.equal(first.actions[pictureAt + 1].text, replies.sizeChartNote());
+    assert.equal(first.actions[pictureAt + 1].text, `${replies.sizeChartNote()}\n\n${replies.askName()}`);
     assert.equal(JSON.parse(first.patch.order_info).media_sent['size-chart:kaos:reguler'], true);
     const next = await withAi(() => chatTurn({ ...first.patch }, { text: 'oke kak', who: 'media-chart-state' }, { media, ask }));
     assert.ok(!next.actions.some((a) => a.kind === 'size-chart'));

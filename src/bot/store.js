@@ -1,8 +1,10 @@
 import { config } from '../config.js';
 import { recordActivity } from '../activity.js';
 import { all, get, now, run } from '../db.js';
+import { healed } from '../heal-log.js';
 import { logger } from '../logger.js';
-import { CS_REASONS, UNREADABLE_OWN, minutesSince, resumeStep, returnMinutes, returnsToBot } from './handover-reasons.js';
+import { CS_REASONS, UNREADABLE_OWN, csQuietMinutes, minutesSince, resumeStep, returnMinutes, returnsToBot } from './handover-reasons.js';
+import { confirmTopic } from './confirm-topic.js';
 import { utcOffsetMinutes } from './schedule.js';
 import { normalise } from '../text.js';
 import { wordSet } from './words.js';
@@ -11,7 +13,13 @@ import { cancelIncoming } from '../inbox.js';
 
 const local = () => `${utcOffsetMinutes() >= 0 ? '+' : ''}${utcOffsetMinutes()} minutes`;
 
-const COLUMNS = ['step', 'name', 'origin', 'product', 'return_step', 'handed_over_at', 'handover_reason', 'last_message_at', 'quantity', 'details', 'detail_index', 'misses', 'notes', 'offered_cs', 'order_info', 'introduced_at'];
+const COLUMNS = ['step', 'name', 'origin', 'product', 'return_step', 'handed_over_at', 'handover_reason', 'last_message_at', 'quantity', 'details', 'detail_index', 'misses', 'notes', 'offered_cs', 'order_info', 'introduced_at', 'confirm_cs_since', 'confirm_cs_reason', 'confirm_cs_asks', 'confirm_cs_asked_at', 'cs_needed', 'clarify_count', 'clarify_topic', 'retype_at'];
+
+const EMPTY_CONVERSATION = {
+    step: 'new', name: null, origin: null, product: null, return_step: null, quantity: null, details: null, detail_index: null, misses: 0,
+    notes: null, offered_cs: 0, order_info: null, introduced_at: null, confirm_cs_since: null, confirm_cs_reason: null, confirm_cs_asks: 0,
+    confirm_cs_asked_at: null, cs_needed: null, clarify_count: 0, clarify_topic: null, retype_at: null,
+};
 
 const log = logger.child({ part: 'bot' });
 
@@ -27,22 +35,31 @@ export function loadConversation(sessionKey, jid, at = new Date()) {
     const row = get('SELECT * FROM conversations WHERE session_key = ? AND jid = ?', [sessionKey, jid]);
 
     if (!row) {
-        return { step: 'new', name: null, origin: null, product: null, return_step: null, quantity: null, details: null, detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null, introduced_at: null };
+        return { ...EMPTY_CONVERSATION };
     }
 
     if (row.step === 'handed_over' && returnsToBot(row.handover_reason) && minutesSince(row.handed_over_at, at) >= returnMinutes()) {
         return { ...row, step: resumeStep(row), handed_over_at: null, handover_reason: null, misses: 0, introduced_at: null };
     }
 
+    if (row.step === 'handed_over' && row.handover_reason === 'CS membalas' && minutesSince(row.handed_over_at, at) >= csQuietMinutes()) {
+        return { ...row, step: resumeStep(row), handed_over_at: null, handover_reason: null, misses: 0 };
+    }
+
     const expired =
         row.step === 'handed_over'
-            ? hoursSince(row.handed_over_at, at) >= config.bot.handoverHours
+            ? !CS_REASONS.includes(row.handover_reason) && hoursSince(row.handed_over_at, at) >= config.bot.handoverHours
             : row.step === 'awaiting_detail' || row.step === 'chat'
               ? hoursSince(row.last_message_at, at) >= (config.bot.detailWaitDays ?? 14) * 24
               : row.step !== 'new' && hoursSince(row.last_message_at, at) >= config.bot.resetHours;
 
     if (expired) {
-        return { ...row, step: 'new', product: null, return_step: null, handed_over_at: null, handover_reason: null, quantity: null, details: null, detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null, introduced_at: null };
+        return {
+            ...row, step: 'new', product: null, return_step: null, handed_over_at: null, handover_reason: null, quantity: null, details: null,
+            detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null, introduced_at: null,
+            confirm_cs_since: null, confirm_cs_reason: null, confirm_cs_asks: 0, confirm_cs_asked_at: null, cs_needed: null,
+            clarify_count: 0, clarify_topic: null, retype_at: null,
+        };
     }
 
     return row;
@@ -67,7 +84,9 @@ export function resetConversation(sessionKey, jid) {
     cancelIncoming(sessionKey, jid);
     run(
         `UPDATE conversations SET step = 'new', product = NULL, return_step = NULL, handed_over_at = NULL, handover_reason = NULL,
-         quantity = NULL, details = NULL, detail_index = NULL, misses = 0, notes = NULL, offered_cs = 0, order_info = NULL, introduced_at = NULL
+         quantity = NULL, details = NULL, detail_index = NULL, misses = 0, notes = NULL, offered_cs = 0, order_info = NULL, introduced_at = NULL,
+         confirm_cs_since = NULL, confirm_cs_reason = NULL, confirm_cs_asks = 0, confirm_cs_asked_at = NULL, cs_needed = NULL,
+         clarify_count = 0, clarify_topic = NULL, retype_at = NULL
          WHERE session_key = ? AND jid = ?`,
         [sessionKey, jid],
     );
@@ -75,6 +94,48 @@ export function resetConversation(sessionKey, jid) {
 
 export const countAiFailures = () =>
     get(`SELECT COUNT(*) AS n FROM conversations WHERE step = 'handed_over' AND handover_reason LIKE 'AI tidak dapat menjawab%'`).n;
+
+export function recordConfirm(sessionKey, jid, outcome) {
+    run(
+        `INSERT INTO message_log (session_key, jid, direction, wa_message_id, text, intent, created_at) VALUES (?, ?, 'confirm', NULL, ?, NULL, ?)`,
+        [sessionKey, jid, String(outcome), now()],
+    );
+}
+
+export function confirmStats(hours = 24) {
+    const window = Math.min(24 * 14, Math.max(1, Number(hours) || 24));
+    const rows = all(
+        `SELECT text AS outcome, COUNT(*) AS n FROM message_log WHERE direction = 'confirm' AND created_at >= datetime('now', ?) GROUP BY text`,
+        [`-${window} hours`],
+    );
+    const stats = { tanya: 0, ya: 0, tidak: 0, lain: 0, kedaluwarsa: 0 };
+
+    for (const row of rows) stats[row.outcome] = row.n;
+
+    return stats;
+}
+
+export function expireConfirmations(at = new Date(), minutes = 15, { log: sink = log } = {}) {
+    const rows = all(`SELECT session_key, jid, confirm_cs_since, confirm_cs_reason FROM conversations WHERE confirm_cs_since IS NOT NULL`);
+    const expired = rows.filter((row) => minutesSince(row.confirm_cs_since, at) >= minutes);
+
+    for (const row of expired) {
+        run(
+            `UPDATE conversations SET confirm_cs_since = NULL, confirm_cs_asks = 0, cs_needed = ?, updated_at = ? WHERE session_key = ? AND jid = ?`,
+            [`${row.confirm_cs_reason || 'perlu CS'} (belum dikonfirmasi)`, now(), row.session_key, row.jid],
+        );
+        recordConfirm(row.session_key, row.jid, 'kedaluwarsa');
+        const lastText = get(
+            `SELECT text FROM message_log WHERE session_key = ? AND jid = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`,
+            [row.session_key, row.jid],
+        )?.text ?? '';
+        const topik = confirmTopic(lastText, row.confirm_cs_reason);
+        const menit = Math.round(minutesSince(row.confirm_cs_since, at));
+        sink.info({ jid: row.jid, alasan: row.confirm_cs_reason, topik, menit }, `konfirmasi kedaluwarsa setelah ${menit} menit (topik ${topik}), chat ditandai perlu dibalas CS`);
+    }
+
+    return expired;
+}
 
 export function releaseAiFailures() {
     const rows = all(`SELECT session_key, jid FROM conversations WHERE step = 'handed_over' AND handover_reason LIKE 'AI tidak dapat menjawab%'`);
@@ -85,7 +146,7 @@ export function releaseAiFailures() {
 
 const whoIs = (jid) => (phoneOf(jid) ? `+${phoneOf(jid)}` : jid.split('@')[0]);
 
-export function releaseUnreadableHandovers(at = new Date()) {
+export function releaseUnreadableHandovers(at = new Date(), { log: sink = log } = {}) {
     const held = all(
         `SELECT session_key, jid, name, product, order_info, notes, handed_over_at FROM conversations
          WHERE step = 'handed_over' AND handover_reason = ?`,
@@ -93,12 +154,35 @@ export function releaseUnreadableHandovers(at = new Date()) {
     ).filter((row) => minutesSince(row.handed_over_at, at) >= returnMinutes());
 
     for (const row of held) {
+        const minutes = Math.round(minutesSince(row.handed_over_at, at));
         run(
             `UPDATE conversations SET step = ?, handed_over_at = NULL, handover_reason = NULL, misses = 0, introduced_at = NULL
              WHERE session_key = ? AND jid = ? AND step = 'handed_over' AND handover_reason = ?`,
             [resumeStep(row), row.session_key, row.jid, UNREADABLE_OWN],
         );
         logMessage({ sessionKey: row.session_key, jid: row.jid, direction: 'step', text: 'kembali ke bot' });
+        sink.info({ jid: row.jid, menitHold: minutes }, `hold berakhir setelah ${minutes} menit`);
+    }
+
+    return held.map((row) => row.jid);
+}
+
+export function releaseCsLocks(at = new Date()) {
+    const held = all(
+        `SELECT session_key, jid, name, product, order_info, notes, handed_over_at FROM conversations
+         WHERE step = 'handed_over' AND handover_reason = 'CS membalas'`,
+    ).filter((row) => minutesSince(row.handed_over_at, at) >= csQuietMinutes());
+
+    for (const row of held) {
+        const minutes = Math.round(minutesSince(row.handed_over_at, at));
+        run(
+            `UPDATE conversations SET step = ?, handed_over_at = NULL, handover_reason = NULL, misses = 0
+             WHERE session_key = ? AND jid = ? AND step = 'handed_over' AND handover_reason = 'CS membalas'`,
+            [resumeStep(row), row.session_key, row.jid],
+        );
+        logMessage({ sessionKey: row.session_key, jid: row.jid, direction: 'step', text: 'kembali ke bot' });
+        log.info({ jid: row.jid, menitSejakBalasanCs: minutes }, 'bot kembali menjawab setelah balasan CS terakhir');
+        healed(`bot kembali menjawab chat ${whoIs(row.jid)} setelah ${minutes} menit sejak balasan CS terakhir`, 'otomatis');
     }
 
     return held.map((row) => row.jid);
@@ -113,7 +197,10 @@ export function markHandover(sessionKey, jid, reason) {
         cancelDeliveries(sessionKey, jid);
         cancelIncoming(sessionKey, jid);
     }
-    saveConversation(sessionKey, jid, { step: 'handed_over', handed_over_at: now(), handover_reason: reason });
+    saveConversation(sessionKey, jid, {
+        step: 'handed_over', handed_over_at: now(), handover_reason: reason,
+        confirm_cs_since: null, confirm_cs_asks: 0, cs_needed: null, clarify_count: 0, clarify_topic: null,
+    });
     logMessage({ sessionKey, jid, direction: 'handover', text: reason });
     if (repeated) return;
     const byCs = CS_REASONS.includes(reason);
@@ -193,7 +280,7 @@ export function listConversations(since) {
 export function messagesOf(sessionKey, jid, limit = 200) {
     return all(
         `SELECT direction, text, intent, created_at FROM message_log
-         WHERE session_key = ? AND jid = ? AND direction <> 'step' ORDER BY id DESC LIMIT ?`,
+         WHERE session_key = ? AND jid = ? AND direction NOT IN ('step', 'confirm') ORDER BY id DESC LIMIT ?`,
         [sessionKey, jid, limit],
     ).reverse();
 }

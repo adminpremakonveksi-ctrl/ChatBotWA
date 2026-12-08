@@ -61,7 +61,7 @@ test('the first message gets the fixed greeting; a plain hello does not call the
     assert.deepEqual(texts(asks.actions), [replies.greetUnknown(), answer().reply]);
 
     const salam = await withAi(() => chatTurn({ step: 'new' }, { text: 'mau tanya jaket', who: 't1', autoGreeted: true }, { media, ask }));
-    assert.deepEqual(texts(salam.actions), [replies.introBot(), answer().reply], 'after the Business Salam the bot still says who it is before it answers');
+    assert.deepEqual(texts(salam.actions), [replies.introBot(), `${answer().reply}\n\n${replies.askName()}`], 'after the Business Salam the bot still says who it is before it answers, and asks the name it does not know');
 });
 
 test('asking for a person and voice notes are answered by code, not the AI', async () => {
@@ -116,7 +116,9 @@ test('handover: the AI reply, then the fixed [7] (and [8] when the order is comp
     assert.ok(!early.actions.some((x) => x.type === 'handover'));
 
     const complaint = await withAi(() => chatTurn({ step: 'chat' }, { text: 'kok belum dikirim sih', who: 't4' }, { media, ask: async () => answer({ reply: 'Mohon maaf kak 🙏', handover: true, reason: 'keluhan' }) }));
-    assert.deepEqual(texts(complaint.actions), ['Mohon maaf kak 🙏', replies.waitForCs()]);
+    assert.deepEqual(texts(complaint.actions), [replies.confirmCs()], 'the bot asks the customer first instead of handing over silently');
+    assert.equal(complaint.patch.confirm_cs_reason, 'keluhan pelanggan');
+    assert.ok(!complaint.actions.some((x) => x.type === 'handover'));
 });
 
 test('files the AI asks to send must exist and belong to the current product', async () => {
@@ -199,7 +201,11 @@ test('the bot in AI mode: sends the turn like the script (logged first), stays s
         assert.equal(store.loadConversation('utama', JID).step, 'chat', 'and not handed over');
 
         bot.onOwnMessage('utama', { jid: JID, id: 'cs-typed', text: 'Halo kak, saya Anggun' });
-        assert.equal(store.loadConversation('utama', JID).step, 'handed_over');
+        assert.equal(store.loadConversation('utama', JID).step, 'chat', 'a store message seconds after the customer is WhatsApp Business automation, not CS');
+
+        run(`UPDATE message_log SET created_at = datetime('now', '-10 minutes') WHERE session_key = 'utama' AND jid = ? AND direction = 'in'`, [JID]);
+        bot.onOwnMessage('utama', { jid: JID, id: 'cs-human', text: 'Halo kak, saya Anggun dari CS' });
+        assert.equal(store.loadConversation('utama', JID).step, 'handed_over', 'a human reply ten minutes later takes over as before');
     } finally {
         config.bot.mode = before;
     }
@@ -466,7 +472,7 @@ test('the AI thinks before it writes: "pikir" comes first, is never sent, and th
     assert.deepEqual(Object.keys(body.format.properties).slice(0, 2), ['pikir', 'balasan'], 'thinking is written first');
     assert.match(body.messages[0].content, /ISI JSON:\n- pikir: fakta = /);
     assert.match(body.messages[0].content, /CONTOH GAYA[\s\S]*Nagata Drill termasuk pilihan bahan PDL/, 'the owner\'s example chats');
-    assert.deepEqual(texts(r.actions), ['Ada Cotton Combed 24s dan 30s, Kak. Mau berapa pcs?'], 'the thinking is not sent');
+    assert.deepEqual(texts(r.actions), [`Ada Cotton Combed 24s dan 30s, Kak. Mau berapa pcs?\n\n${replies.askName()}`], 'the thinking is not sent');
     assert.match(r.thought, /maksud: tanya bahan kaos · fakta: Cotton Combed 24s dan 30s · langkah: jawab lalu tanya jumlah/);
     assert.equal(thoughtOf(null), '');
 

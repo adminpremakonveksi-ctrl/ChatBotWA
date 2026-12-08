@@ -7,11 +7,29 @@ export const ABRUPT_ACTION = 'bot berhenti tanpa ditutup rapi';
 
 const STATE = 'run:state';
 const ALIVE = 'run:alive_at';
+const LAST_BEAT = 'run:last_beat';
 const HEARTBEAT_MS = 60000;
 
 let timer = null;
 
 const beat = (now) => setSetting(ALIVE, String(now()));
+
+export function lastBeat() {
+    try {
+        const parsed = JSON.parse(getSetting(LAST_BEAT) || 'null');
+
+        return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+        return null;
+    }
+}
+
+export function noteBeat({ pada, keadaan }) {
+    try {
+        setSetting(LAST_BEAT, JSON.stringify({ pada: pada ?? null, keadaan: keadaan ?? null }));
+    } catch {
+    }
+}
 
 export function markBoot({ flagFile = null, now = Date.now } = {}) {
     const wasRunning = getSetting(STATE) === 'running';

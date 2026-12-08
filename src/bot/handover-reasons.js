@@ -11,6 +11,12 @@ export const returnMinutes = () => {
     return Number.isFinite(minutes) && minutes > 0 ? minutes : 30;
 };
 
+export const csQuietMinutes = () => {
+    const minutes = Number(config.bot.csReplyQuietMinutes);
+
+    return Number.isFinite(minutes) && minutes >= 5 ? minutes : 60;
+};
+
 export const returnsToBot = (reason) => reason === UNREADABLE_OWN;
 
 const toTime = (stamp) => (stamp ? Date.parse(`${String(stamp).replace(' ', 'T')}Z`) : NaN);
@@ -22,6 +28,8 @@ export const minutesSince = (stamp, at = new Date()) => {
 };
 
 export const minutesLeft = (handedOverAt, at = new Date()) => Math.max(0, Math.ceil(returnMinutes() - minutesSince(handedOverAt, at)));
+
+export const csMinutesLeft = (handedOverAt, at = new Date()) => Math.max(0, Math.ceil(csQuietMinutes() - minutesSince(handedOverAt, at)));
 
 export const resumeStep = (row) => (row.name || row.product || row.order_info || row.notes ? 'chat' : 'new');
 
@@ -45,6 +53,12 @@ export function handoverText(reason, handedOverAt = null, at = new Date()) {
         const back = left > 0 ? `sekitar ${left} menit lagi` : 'sebentar lagi';
 
         return `Ada pesan dari HP atau perangkat admin yang belum bisa dibuka bot, jadi bot menahan diri. Bot menjawab sendiri lagi ${back} kalau tidak ada balasan CS yang terbaca. Tidak perlu scan ulang.`;
+    }
+    if (reason === 'CS membalas') {
+        const left = csMinutesLeft(handedOverAt, at);
+        const back = left > 0 ? `sekitar ${left} menit lagi` : 'sebentar lagi';
+
+        return `CS membalas dari HP, jadi bot diam dulu. Bot menjawab sendiri lagi ${back} kalau CS tidak membalas lagi.`;
     }
     const known = FIXED.find(([pattern]) => pattern.test(reason));
 

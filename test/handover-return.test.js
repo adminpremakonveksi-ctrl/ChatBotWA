@@ -81,14 +81,17 @@ test('only the unreadable-message hold returns by itself: CS replies, console ta
     }
 });
 
-test('a readable CS reply while the hold is running turns it into a normal takeover that no timer releases', () => {
+test('a readable CS reply while the hold is running turns it into a normal takeover that the hold timer never releases', () => {
     reset();
     const jid = '6281234500006@s.whatsapp.net';
     markHandover(SESSION, jid, UNREADABLE_OWN);
     markHandover(SESSION, jid, 'CS membalas');
-    handedAgo(jid, 120);
+    handedAgo(jid, 30);
     assert.deepEqual(releaseUnreadableHandovers(), []);
-    assert.equal(loadConversation(SESSION, jid).handover_reason, 'CS membalas');
+    assert.equal(loadConversation(SESSION, jid).handover_reason, 'CS membalas', 'the unreadable-message timer does not release a CS takeover');
+
+    handedAgo(jid, 61);
+    assert.equal(loadConversation(SESSION, jid).step, 'new', 'the CS quiet minutes end by themselves, so the bot answers the next message');
 });
 
 test('every hand-over is written to the activity feed once with its reason, and CS takeovers are not called bot hand-overs', () => {
@@ -209,7 +212,10 @@ test('an unreadable shop-device message never takes over a chat that CS or the A
     assert.equal(rowOf(csChat).handover_reason, 'CS membalas');
     assert.equal(rowOf(aiChat).handover_reason, 'AI tidak dapat menjawab: stok');
     assert.deepEqual(releaseUnreadableHandovers(), []);
-    assert.equal(loadConversation(SESSION, csChat).step, 'handed_over');
+    handedAgo(csChat, 30);
+    handedAgo(aiChat, 30);
+    assert.equal(loadConversation(SESSION, csChat).step, 'handed_over', 'inside the CS quiet minutes the bot stays quiet');
+    assert.equal(loadConversation(SESSION, aiChat).step, 'handed_over', 'an AI hand-over never returns by timer');
 });
 
 test('a stale hand-over that already expired does not block a new unreadable-message hold', () => {

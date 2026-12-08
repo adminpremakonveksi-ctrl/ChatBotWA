@@ -6,10 +6,11 @@ import { healed } from '../heal-log.js';
 import { logger } from '../logger.js';
 import { db } from '../db.js';
 import { withDeadline } from '../deadline.js';
-import { beginIncoming, cancelIncoming, completeIncoming, deferIncoming, enqueueIncoming, inboxExpired, incomingRows } from '../inbox.js';
+import { beginIncoming, cancelIncoming, completeIncoming, deferIncoming, enqueueIncoming, inboxExpired, incomingRows, MAX_ATTEMPTS } from '../inbox.js';
 import { cancelDeliveries, completeDelivery, enqueueDelivery, pendingDeliveries } from '../delivery.js';
 import { classify as defaultClassify } from './classify.js';
-import { isAutoMessage, releaseAutoHandovers } from './auto-messages.js';
+import { isAutoMessage, releaseAutoHandovers, storeMessageLooksAuto } from './auto-messages.js';
+import { csMinutesLeft, minutesLeft, UNREADABLE_OWN } from './handover-reasons.js';
 import { chatTurn } from './chat.js';
 import { recordUnanswered } from './unanswered.js';
 import { decide } from './engine.js';
@@ -23,6 +24,18 @@ const REPEAT_LIMIT = 2;
 const REPEAT_WINDOW_MINUTES = 10;
 
 const SELF_TEST_RESET = '🔄 Mode uji: percakapan dimulai ulang. Ketik pesan seperti pelanggan.';
+
+const aiFailureCode = (message) => {
+    const text = String(message ?? '');
+    const status = /Ollama (\d{3})/.exec(text)?.[1];
+    if (status) return status;
+    if (/timeout|timed? ?out|abort/i.test(text)) return 'timeout';
+    if (/fetch failed|econn|enotfound|connection closed/i.test(text)) return 'jaringan';
+
+    return 'gagal';
+};
+
+const deferMinutes = (delay) => Math.max(1, Math.round(delay / 60000));
 
 export class Bot {
     constructor({
@@ -152,7 +165,19 @@ export class Bot {
     }
 
     #logHeld(jid, conversation, stage) {
-        this.log.info({ jid, tahap: stage, alasan: conversation.handover_reason, sejak: conversation.handed_over_at }, 'pesan tidak dibalas bot: chat sedang dipegang CS');
+        const byCs = conversation.handover_reason === 'CS membalas';
+        const byUnreadable = conversation.handover_reason === UNREADABLE_OWN;
+        this.log.info(
+            {
+                jid,
+                tahap: stage,
+                alasan: conversation.handover_reason,
+                sejak: conversation.handed_over_at,
+                sisaMenit: byCs ? csMinutesLeft(conversation.handed_over_at) : byUnreadable ? minutesLeft(conversation.handed_over_at) : null,
+                balasanCsTerakhir: byCs ? conversation.handed_over_at : null,
+            },
+            'pesan tidak dibalas bot: chat sedang dipegang CS',
+        );
     }
 
     #abandonIncoming(sessionKey, jid, reason) {
@@ -163,7 +188,14 @@ export class Bot {
             cancelDeliveries(sessionKey, jid);
             if (this.store.loadConversation(sessionKey, jid).step !== 'handed_over') this.store.markHandover(sessionKey, jid, reason);
         })();
-        this.log.warn({ jid, reason, messages: rows.length, lastError: rows.find((r) => r.last_error)?.last_error }, 'pesan tertunda perlu ditindaklanjuti CS');
+        const oldest = Math.min(...rows.map((row) => Date.parse(`${String(row.created_at).replace(' ', 'T')}Z`)).filter(Number.isFinite));
+        const minutes = Number.isFinite(oldest) ? Math.max(0, Math.round((Date.now() - oldest) / 60000)) : 0;
+        const attempts = Math.max(...rows.map((row) => Number(row.attempts) || 0));
+        const lastError = rows.find((r) => r.last_error)?.last_error ?? null;
+        this.log.warn(
+            { jid, reason, messages: rows.length, menitTertunda: minutes, percobaan: attempts, maksPercobaan: MAX_ATTEMPTS, lastError },
+            `pesan tertunda perlu ditindaklanjuti CS; pesan dilepas ke CS setelah ${minutes} menit/${attempts} percobaan (alasan ${reason})`,
+        );
     }
 
     async recoverIncoming(sessionKey, transport) {
@@ -225,6 +257,15 @@ export class Bot {
         }
 
         const conversation = this.store.loadConversation(sessionKey, jid);
+
+        const likelyAuto = storeMessageLooksAuto(sessionKey, jid, Date.now(), { readable: true });
+        if (likelyAuto) {
+            this.store.logMessage({ sessionKey, jid, direction: 'auto', waMessageId: id, text });
+            this.log.info({ jid, id, alasan: likelyAuto }, 'pesan toko dianggap otomatis WhatsApp Business, bot tetap menangani');
+            if (conversation.step === 'new') this.autoGreeted.set(`${sessionKey}|${jid}`, Date.now());
+
+            return;
+        }
 
         if (conversation.step !== 'handed_over') {
             this.log.info({ jid }, 'CS membalas dari HP, bot berhenti di nomor ini');
@@ -293,7 +334,7 @@ export class Bot {
         if (config.bot.mode === 'ai') {
             const history = conversation.step === 'new' ? [] : this.store.recentHistory?.(sessionKey, jid, ids.length ? ids : texts.length, 12) ?? [];
             const turn = await withDeadline(
-                () => this.chat(conversation, { text, hasImage, hasAudio, attachments, quoted, history, who: key, autoGreeted: salamRecent }, { media: this.media }),
+                () => this.chat(conversation, { text, hasImage, hasAudio, attachments, quoted, history, who: key, sessionKey, jid, autoGreeted: salamRecent }, { media: this.media }),
                 2 * config.ollama.timeoutMs + 15000, 'AI conversation turn',
             );
             const classified = { intent: turn.silent ? 'ai_diam' : 'ai', source: 'ai', selfTest };
@@ -335,6 +376,7 @@ export class Bot {
     }
 
     async #deliver(sessionKey, transport, jid, conversation, text, classified, { actions, patch, inboxIds = [], retryable = false, retryAfterMs = 0, silent = '', unanswered = null }) {
+        let deferred = null;
         if (silent && !retryable && !actions.some((a) => a.type === 'handover')) {
             const held = /^balasan AI ditolak/.test(String(silent));
             actions = [...actions, { type: 'handover', reason: `${held ? 'balasan AI ditahan penjaga' : 'AI tidak dapat menjawab'}: ${String(silent).slice(0, 160)}` }];
@@ -355,9 +397,17 @@ export class Bot {
         db.transaction(() => {
             this.#queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch);
             if (unanswered && !classified.selfTest && !retryable) recordUnanswered(unanswered);
-            if (retryable) deferIncoming(sessionKey, inboxIds, silent, retryAfterMs);
+            if (retryable) deferred = deferIncoming(sessionKey, inboxIds, silent, retryAfterMs);
             else completeIncoming(sessionKey, inboxIds);
         })();
+        if (deferred) {
+            const code = aiFailureCode(silent);
+            const minutes = deferMinutes(deferred.delay);
+            this.log.warn(
+                { quiet: true, jid, kode: code, percobaan: deferred.attempt, maksPercobaan: deferred.attempts, menit: minutes },
+                `balasan AI gagal (kode ${code}), pesan dicoba lagi dalam ${minutes} menit (percobaan ${deferred.attempt} dari ${deferred.attempts})`,
+            );
+        }
         await this.flushPending(sessionKey, transport, jid);
     }
 
@@ -447,12 +497,15 @@ export class Bot {
     }
 
     returnHeldChats() {
-        const returned = this.store.releaseUnreadableHandovers?.() ?? [];
-        if (!returned.length) return returned;
-        this.log.info({ chats: returned.length }, 'chat dikembalikan ke bot: tidak ada balasan CS yang terbaca');
-        healed(`${returned.length} chat kembali dijawab bot setelah pesan perangkat toko tidak terbaca`, 'otomatis');
+        const returned = this.store.releaseUnreadableHandovers?.(new Date(), { log: this.log }) ?? [];
+        const unlocked = this.store.releaseCsLocks?.() ?? [];
+        this.store.expireConfirmations?.(new Date(), 15, { log: this.log });
+        if (returned.length) {
+            this.log.info({ chats: returned.length }, 'chat dikembalikan ke bot: tidak ada balasan CS yang terbaca');
+            healed(`${returned.length} chat kembali dijawab bot setelah pesan perangkat toko tidak terbaca`, 'otomatis');
+        }
 
-        return returned;
+        return [...returned, ...unlocked];
     }
 
     async flushPending(sessionKey, transport, onlyJid = null) {
