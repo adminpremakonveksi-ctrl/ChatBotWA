@@ -4,6 +4,7 @@ import { config } from '../config.js';
 import { recordActivity } from '../activity.js';
 import { healed } from '../heal-log.js';
 import { logger } from '../logger.js';
+import { loggedGuard, loggedReply, loggedThought, scrubbed } from '../log-text.js';
 import { db } from '../db.js';
 import { withDeadline } from '../deadline.js';
 import { beginIncoming, cancelIncoming, completeIncoming, deferIncoming, enqueueIncoming, inboxExpired, incomingRows, MAX_ATTEMPTS } from '../inbox.js';
@@ -36,6 +37,20 @@ const aiFailureCode = (message) => {
 };
 
 const deferMinutes = (delay) => Math.max(1, Math.round(delay / 60000));
+
+const KNOWLEDGE_TITLES = 12;
+const KNOWLEDGE_TITLE_CHARS = 40;
+
+const knowledgeSent = (list) => {
+    if (!Array.isArray(list)) return null;
+    const ordered = [...list.filter((item) => item?.penuh !== false), ...list.filter((item) => item?.penuh === false)];
+    const titles = ordered
+        .slice(0, KNOWLEDGE_TITLES)
+        .map((item) => ({ judul: scrubbed(item?.judul, KNOWLEDGE_TITLE_CHARS) ?? '', penuh: item?.penuh !== false }))
+        .filter((item) => item.judul);
+
+    return titles.length ? titles : null;
+};
 
 export class Bot {
     constructor({
@@ -375,11 +390,11 @@ export class Bot {
         return this.#deliver(sessionKey, transport, jid, conversation, text, classified, { ...turn, inboxIds: ids });
     }
 
-    async #deliver(sessionKey, transport, jid, conversation, text, classified, { actions, patch, inboxIds = [], retryable = false, retryAfterMs = 0, silent = '', unanswered = null }) {
+    async #deliver(sessionKey, transport, jid, conversation, text, classified, { actions, patch, inboxIds = [], retryable = false, retryAfterMs = 0, silent = '', unanswered = null, fakta = null, belumTahu = null, guard = null, pengetahuan = null, ai = null }) {
         let deferred = null;
         if (silent && !retryable && !actions.some((a) => a.type === 'handover')) {
             const held = /^balasan AI ditolak/.test(String(silent));
-            actions = [...actions, { type: 'handover', reason: `${held ? 'balasan AI ditahan penjaga' : 'AI tidak dapat menjawab'}: ${String(silent).slice(0, 160)}` }];
+            actions = [...actions, { type: 'handover', reason: `${held ? 'balasan AI ditahan penjaga' : 'AI tidak dapat menjawab'}: ${loggedGuard(String(silent).slice(0, 160)) ?? ''}` }];
         }
         this.log.info(
             { jid, step: conversation.step, intent: classified.intent, product: classified.product, via: classified.source, next: patch.step ?? conversation.step },
@@ -395,7 +410,7 @@ export class Bot {
         });
 
         db.transaction(() => {
-            this.#queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch);
+            this.#queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch, { fakta, belumTahu, guard, pengetahuan, ai });
             if (unanswered && !classified.selfTest && !retryable) recordUnanswered(unanswered);
             if (retryable) deferred = deferIncoming(sessionKey, inboxIds, silent, retryAfterMs);
             else completeIncoming(sessionKey, inboxIds);
@@ -411,7 +426,7 @@ export class Bot {
         await this.flushPending(sessionKey, transport, jid);
     }
 
-    #queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch) {
+    #queueTurn(sessionKey, transport, jid, conversation, classified, actions, patch, decision = {}) {
         let handover = null;
 
         const outgoing = actions.flatMap((action) => {
@@ -481,7 +496,28 @@ export class Bot {
             }
         }
 
-        this.log.info({ jid, balasan: sentCount, diredamKarenaBerulang: suppressed, serahKeCs: handover ?? null, langkah: patch.step ?? conversation.step }, 'hasil pemrosesan pesan');
+        this.log.info(
+            {
+                jid,
+                balasan: sentCount,
+                diredamKarenaBerulang: suppressed,
+                serahKeCs: handover ?? null,
+                langkah: patch.step ?? conversation.step,
+                maksud: scrubbed(classified.intent),
+                produk: scrubbed(classified.product ?? patch.product),
+                pikirFakta: loggedThought(decision.fakta),
+                pikirBelumTahu: loggedThought(decision.belumTahu),
+                penjaga: loggedGuard(decision.guard),
+                pengetahuanDikirim: knowledgeSent(decision.pengetahuan?.judul),
+                hematToken: decision.pengetahuan?.hematToken ?? null,
+                perkiraanTokenPrompt: decision.pengetahuan?.tokenPrompt ?? null,
+                model: decision.ai?.model ?? null,
+                durasiAiMs: decision.ai?.ms ?? null,
+                tokenMasuk: decision.ai?.tokenMasuk ?? null,
+                tokenKeluar: decision.ai?.tokenKeluar ?? null,
+            },
+            'hasil pemrosesan pesan',
+        );
 
         const { step, ...rest } = patch;
 
@@ -541,7 +577,7 @@ export class Bot {
             if (!pendingDeliveries(sessionKey, jid).some((r) => r.id === row.id)) continue;
             await transport.send(jid, row.action, row.id, () => pendingDeliveries(sessionKey, jid).some((pending) => pending.id === row.id), { ignoreHold: Boolean(row.staff) });
             completeDelivery(row.id);
-            this.log.info({ jid, id: row.id, jenis: row.action.type, detikSejakDisiapkan: Math.max(0, Math.round((Date.now() - Date.parse(`${row.created_at.replace(' ', 'T')}Z`)) / 1000)), untukStaf: Boolean(row.staff) }, 'balasan terkirim');
+            this.log.info({ jid, id: row.id, jenis: row.action.type, teks: loggedReply(row.action), detikSejakDisiapkan: Math.max(0, Math.round((Date.now() - Date.parse(`${row.created_at.replace(' ', 'T')}Z`)) / 1000)), untukStaf: Boolean(row.staff) }, 'balasan terkirim');
         }
     }
 

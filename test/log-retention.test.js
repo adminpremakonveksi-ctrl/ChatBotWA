@@ -264,17 +264,23 @@ test('rewriting bot.log in place keeps the launcher redirect writing whole lines
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'log-rewrite-'));
     const file = path.join(dir, 'bot.log');
     const now = Date.now();
-    const writer = spawn('cmd.exe', ['/c', `for /l %i in (1,1,6) do @(echo ping-%i >>"${file}" & ping -n 2 127.0.0.1 >nul)`], { windowsHide: true, stdio: 'ignore', windowsVerbatimArguments: true });
+    let writer = null;
 
     try {
         fs.writeFileSync(file, [pretty(now - 96 * HOUR, 'baris lama'), pretty(now - HOUR, 'baris baru')].join('\r\n') + '\r\n');
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        writer = spawn('cmd.exe', ['/c', `for /l %i in (1,1,6) do @(echo ping-%i >>"${file}" & ping -n 2 127.0.0.1 >nul)`], { windowsHide: true, stdio: 'ignore', windowsVerbatimArguments: true });
+        const waitFor = async (condition, label) => {
+            for (let attempt = 0; attempt < 80 && !condition(); attempt++) await new Promise((resolve) => setTimeout(resolve, 250));
+            assert.ok(condition(), label);
+        };
+        await waitFor(() => /ping-\d/.test(fs.readFileSync(file, 'utf8')), 'the launcher redirect starts writing');
 
         const removed = cleanOldLogs({ dir, hours: 48, now: new Date(now), log: collector().sink });
         assert.equal(removed.lines, 1);
         const afterRewrite = fs.readFileSync(file, 'utf8');
+        const pingsAfterRewrite = (afterRewrite.match(/ping-\d/g) ?? []).length;
 
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        await waitFor(() => (fs.readFileSync(file, 'utf8').match(/ping-\d/g) ?? []).length > pingsAfterRewrite, 'the launcher redirect keeps writing after the rewrite');
 
         const kept = fs.readFileSync(file, 'utf8');
         assert.ok(kept.length > afterRewrite.length, 'the launcher redirect keeps writing after the rewrite');
@@ -283,7 +289,7 @@ test('rewriting bot.log in place keeps the launcher redirect writing whole lines
         const pings = kept.split(/\r?\n/).filter((line) => /ping-\d/.test(line));
         for (const line of pings) assert.match(line.trim(), /^ping-\d+$/, `a line is written whole: ${JSON.stringify(line)}`);
     } finally {
-        writer.kill();
+        writer?.kill();
         await new Promise((resolve) => setTimeout(resolve, 500));
         fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }

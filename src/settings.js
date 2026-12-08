@@ -4,6 +4,8 @@ import path from 'node:path';
 
 import { config, root } from './config.js';
 import { all, setSetting } from './db.js';
+import { logger } from './logger.js';
+import { quietError } from './quiet-log.js';
 import { autoMessages, releaseAutoHandovers, setAutoMessages } from './bot/auto-messages.js';
 
 
@@ -155,6 +157,11 @@ const FIELDS = {
         get: () => config.update.auto,
         set: (v) => (config.update.auto = v),
     },
+    logMessageText: {
+        validate: (v) => !(v === false || v === 'false' || v === '0' || v === 0),
+        get: () => config.logging.messageText,
+        set: (v) => (config.logging.messageText = v),
+    },
     recapTo: { validate: phones, get: () => config.recap.to, set: (v) => (config.recap.to = v) },
     holidays: { validate: parseHolidays, get: () => config.bot.holidays, set: (v) => (config.bot.holidays = v) },
     recapAt: {
@@ -191,13 +198,15 @@ const FIELDS = {
 
 export function loadSettings() {
     for (const row of all(`SELECT "key", value FROM settings WHERE "key" LIKE 'cfg:%'`)) {
-        const field = FIELDS[row.key.slice(4)];
+        const name = row.key.slice(4);
+        const field = FIELDS[name];
 
         if (!field) continue;
 
         try {
             field.set(JSON.parse(row.value));
-        } catch {
+        } catch (error) {
+            quietError(logger, { kind: `setelan-${name}`, error, message: `setelan tersimpan tidak terbaca, memakai nilai bawaan: ${name}` });
         }
     }
 

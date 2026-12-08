@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import { all, getSetting, setSetting } from './db.js';
 import { recordActivity } from './activity.js';
+import { logger } from './logger.js';
+import { quietError } from './quiet-log.js';
 
 export const RUN_SOURCE = 'sistem';
 export const ABRUPT_ACTION = 'bot berhenti tanpa ditutup rapi';
@@ -27,7 +29,8 @@ export function lastBeat() {
 export function noteBeat({ pada, keadaan }) {
     try {
         setSetting(LAST_BEAT, JSON.stringify({ pada: pada ?? null, keadaan: keadaan ?? null }));
-    } catch {
+    } catch (error) {
+        quietError(logger, { kind: 'denyut', error, message: 'denyut bot tidak tersimpan di setelan' });
     }
 }
 

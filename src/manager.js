@@ -1,5 +1,6 @@
 import { all, get, now, run } from './db.js';
 import { logger } from './logger.js';
+import { quietError } from './quiet-log.js';
 import { Session } from './session.js';
 
 class Manager {
@@ -84,7 +85,8 @@ class Manager {
 
         try {
             await session.logout();
-        } catch {
+        } catch (error) {
+            quietError(logger, { kind: 'logout-saat-hapus', error, message: 'keluar dari WhatsApp gagal saat nomor dihapus, data sesi tetap dibersihkan', detail: { sesi: key } });
         }
 
         run('DELETE FROM wa_sessions WHERE id = ?', [session.id]);
@@ -117,7 +119,9 @@ class Manager {
 
     async shutdown() {
         for (const session of this.sessions.values()) {
-            await session.stop().catch(() => {});
+            await session.stop().catch((error) => {
+                quietError(logger, { kind: 'stop-sesi', error, message: 'satu sambungan WhatsApp tidak berhenti rapi saat bot ditutup', detail: { sesi: session.key } });
+            });
         }
     }
 }

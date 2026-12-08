@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { all, db, get, now, run } from './db.js';
+import { logger } from './logger.js';
+import { quietError } from './quiet-log.js';
 
 
 export const userOf = (jid) => String(jid ?? '').split('@')[0].split(':')[0];
@@ -150,7 +152,9 @@ export function withLidFallback(repository, toPn = pnJidOf, cache = null, hasSes
                 found[side] = Boolean(record);
                 const info = sessionSummary(record);
                 if (info) summary[side] = info;
-            } catch {                      }
+            } catch (error) {
+                quietError(logger, { kind: 'sesi-tidak-terbaca', error, message: 'ringkasan sesi pesan yang gagal dibuka tidak terbaca', detail: { sisi: side } });
+            }
         }
 
         return { found, summary: Object.keys(summary).length ? summary : undefined };

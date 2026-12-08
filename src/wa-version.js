@@ -1,6 +1,8 @@
 import { DEFAULT_CONNECTION_CONFIG, fetchLatestBaileysVersion, fetchLatestWaWebVersion } from 'baileys';
 
 import { getSetting, setSetting } from './db.js';
+import { logger } from './logger.js';
+import { quietError } from './quiet-log.js';
 
 const SAVED_KEY = 'wa:version';
 const CACHE_MS = 10 * 60000;
@@ -30,7 +32,9 @@ function savedVersion() {
 function remember(version) {
     try {
         setSetting(SAVED_KEY, JSON.stringify(version));
-    } catch {
+    } catch (error) {
+        quietError(logger, { kind: 'simpan-versi-wa', error, message: 'versi WhatsApp Web yang bagus tidak tersimpan, bot memakai versi bawaan setelah mulai ulang' });
+
         return false;
     }
 

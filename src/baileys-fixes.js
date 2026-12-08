@@ -93,9 +93,16 @@ export const HANDLED_BY_SESSION = /^(stream errored out|error in validating conn
 
 export const PREKEY_INFO_LINE = /pre-keys?|identity changed|unknown encrypt notification/i;
 
-export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMessage = () => false, seen = new Map()) {
+export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMessage = () => false, seen = new Map(), onNote = null) {
+    const note = (level, first, message) => {
+        try {
+            onNote?.(level, first, message);
+        } catch {
+        }
+    };
     const pass = (level) => (first, second, ...rest) => {
         const message = typeof first === 'string' ? first : second;
+        note(level, first, message);
         if (message === 'failed to decrypt message' && healMessage(first)) {
             return log[level]({ ...first, err: errorForLog(first.err, seen), quiet: true, recovery: 'automatic' }, second, ...rest);
         }
@@ -115,6 +122,7 @@ export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMe
         debug: (...args) => log.debug(...args),
         info: (first, second, ...rest) => {
             const message = typeof first === 'string' ? first : second;
+            note('info', first, message);
             if (PREKEY_INFO_LINE.test(String(message ?? ''))) return infoLog.info(first, second, ...rest);
 
             return log.info(first, second, ...rest);
@@ -122,6 +130,6 @@ export function sessionHandledLog(log, infoLog = log, recover = () => {}, healMe
         warn: pass('warn'),
         error: pass('error'),
         fatal: (...args) => log.fatal(...args),
-        child: (bindings, options) => sessionHandledLog(log.child(bindings, options), infoLog.child(bindings), recover, healMessage, seen),
+        child: (bindings, options) => sessionHandledLog(log.child(bindings, options), infoLog.child(bindings), recover, healMessage, seen, onNote),
     };
 }

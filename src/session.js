@@ -25,6 +25,7 @@ import { logMessage, markHandover, markSeen, wasSeen } from './bot/store.js';
 import { isBotActive, inWindow, localClock, localDateString } from './bot/schedule.js';
 import { fixDeviceCacheNotifications, fixMexNotifications, makePlaceholderCache, sessionHandledLog } from './baileys-fixes.js';
 import { conversationJid, learnFromKey, setOwnIdentity, userOf, withLidFallback } from './lid.js';
+import { loggedText } from './log-text.js';
 import { MIME } from './bot/media.js';
 import { config } from './config.js';
 import { all, db, getSetting, now, run, setSetting } from './db.js';
@@ -38,6 +39,8 @@ import { fixOwnDeviceRetries } from './own-device-retry.js';
 import { ensurePreKeys } from './prekeys.js';
 import { checkSilence, lastNetworkText, networkHourly, probeOnDisconnect } from './net-probe.js';
 import { noteBeat } from './run-state.js';
+import { noteDevices, noteIdentity, resetDevices } from './devices.js';
+import { quietError } from './quiet-log.js';
 import { resolveWaVersion } from './wa-version.js';
 
 const MAX_BACKOFF_MS = 60000;
@@ -247,6 +250,14 @@ export class Session {
                 this.log.error({ err: error.message }, 'gagal menyimpan status pemulihan pesan');
                 return false;
             }
+        }, new Map(), (level, first, message) => {
+            if (!/identity changed/i.test(String(message ?? ''))) return;
+            noteIdentity({
+                log: this.log,
+                jid: first?.jid ?? first?.senderJid ?? first?.key?.remoteJid ?? first?.remoteJid ?? null,
+                message: first?.err?.message ?? message,
+                at: new Date(this.now()),
+            });
         });
         const userDevicesCache = makePlaceholderCache(5 * 60000);
         const socket = this.makeSocket({
@@ -294,6 +305,11 @@ export class Session {
             this.#countNode(frame);
         });
         fixDeviceCacheNotifications(socket, userDevicesCache);
+        socket.ws?.on?.('CB:notification', (node) => {
+            if (this.stopping || generation !== this.generation || this.socket !== socket) return;
+            if (node?.attrs?.type !== 'devices') return;
+            noteDevices({ key: this.key, node, log: this.log, at: new Date(this.now()) });
+        });
         const isCurrent = () => !this.stopping && generation === this.generation && this.socket === socket;
         fixOwnDeviceRetries(socket, {
             getMessage: async (key) => retryMessage(this.key, key),
@@ -539,7 +555,9 @@ export class Session {
                 { statusCode, internet: snapshot.internet ?? null, jaringan, versi: this.waVersion?.join('.') ?? null },
                 `hasil pemeriksaan jaringan saat putus: ${jaringan}`,
             );
-        }).catch(() => {});
+        }).catch((error) => {
+            quietError(this.log, { kind: 'hasil-periksa-putus', error, message: 'hasil pemeriksaan jaringan saat putus tidak bisa ditulis', detail: { statusCode } });
+        });
     }
 
     refreshConnection(reason = 'Pemulihan sambungan: menyegarkan soket tanpa menghapus kredensial') {
@@ -633,7 +651,8 @@ export class Session {
 
             const quoted = Session.quotedText(content);
 
-            this.log.info({ from: jid, type: contentType, text, selfTest }, selfTest ? 'pesan uji dari nomor sendiri' : 'pesan masuk');
+            const logged = loggedText(text);
+            this.log.info({ from: jid, type: contentType, ...(logged === undefined ? {} : { teks: logged }), selfTest }, selfTest ? 'pesan uji dari nomor sendiri' : 'pesan masuk');
             if (!selfTest) this.#noteIncoming();
 
             this.bot.onIncoming(this.key, this, { jid, id: message.key.id, text, hasImage, hasAudio, attachment, quoted, selfTest });
@@ -1033,6 +1052,7 @@ export class Session {
     }
 
     #wipeDeviceState() {
+        resetDevices(this.key);
         const cleared = clearSessionState(this.key);
         this.retryCounterCache = makePlaceholderCache();
         this.decryptCache = makePlaceholderCache(15 * 60000);

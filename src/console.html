@@ -922,6 +922,7 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
             <div class="inline"><input class="f" type="number" name="detailWaitDays" min="1" max="60" style="width:90px" required><span>hari</span></div>
             <label>Lama simpan log<small>Log yang lebih tua dari ini dihapus supaya folder log tidak membengkak. Untuk diagnosis, kirim log ke developer paling lambat 2 hari setelah masalah muncul; lewat dari itu buktinya sudah hilang.</small></label>
             <div class="inline"><input class="f" type="number" name="logRetentionHours" min="12" max="720" style="width:90px" required><span>jam</span></div>
+            <label class="lb lb-check"><input type="checkbox" name="logMessageText"><span>Simpan isi pesan pelanggan dan balasan bot di catatan<small>Catatan ini dipakai untuk membenahi jawaban Mawar yang salah. Isinya dipotong 300 huruf, tidak memuat kunci rahasia, dan hanya disimpan sesuai "Lama simpan log" di atas (bawaan 48 jam) lalu terhapus sendiri. Saat bot mencatat masalah, potongan catatan 15 menit sebelum dan sesudahnya disalin ke berkas "kejadian" yang disimpan 14 hari. Kalau catatan ini dikirim ke developer, isi percakapan pelanggan ikut terkirim. Matikan kalau tidak ingin isi pesan tersimpan; saat mati, isi pesan tidak ikut disalin ke berkas kejadian.</small></span></label>
             <label>Mode libur<small>Tanggal bot berjaga 24 jam (mis. Lebaran, cuti bersama). Satu baris per libur.</small></label>
             <div><textarea class="f" name="holidays" rows="3" placeholder="2027-03-08 - 2027-03-14 Lebaran&#10;2026-12-25 Natal"></textarea><div class="small muted" id="holidayHint" style="margin-top:4px">Format: tanggal-mulai - tanggal-selesai keterangan. Satu hari cukup satu tanggal.</div></div>
             <label>Pesan otomatis<small>Sapaan, pemberitahuan CS, dan petunjuk size chart.</small></label>
@@ -955,9 +956,12 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           <p class="hint">Bot menyala sendiri setiap komputer dinyalakan. Kalau bot berhenti membalas, nyalakan ulang di sini. Untuk mematikan komputer, pakai tombol di bawah dan jangan mencabut listrik: data WhatsApp bisa rusak kalau listrik mati saat bot sedang menyimpan.</p>
           <div class="row" style="gap:10px;flex-wrap:wrap">
             <button type="button" class="btn" id="restartBot">Nyalakan ulang bot</button>
+            <button type="button" class="btn" id="diagnoseBot">Tes diagnosis</button>
             <button type="button" class="btn danger" id="shutdownPc">Matikan komputer dengan aman</button>
           </div>
           <p class="small muted">Nyalakan ulang: bot berhenti sekitar setengah menit lalu menyala sendiri; chat dan pengaturan tidak hilang. Matikan komputer: bot ditutup rapi, lalu Windows mati dalam 20 detik. Untuk menyalakan lagi, tekan tombol power dan tunggu bot menyala sendiri.</p>
+          <p class="small muted">Tes diagnosis memeriksa internet, jam komputer, jaringan, catatan, ruang disk, versi, kunci AI, kunci WhatsApp, antrean, dan pembaruan sekali jalan, lalu menulis hasilnya di catatan (baris "TES DIAGNOSIS"). Tiap pemeriksaan dibatasi 10 detik; yang belum selesai ditulis "belum selesai". Kirim hasilnya ke developer kalau ada yang perlu dicek.</p>
+          <div id="diagnoseResult" class="stack" style="gap:6px"></div>
         </div>
 
         <form class="card" id="backupForm">
@@ -1467,6 +1471,15 @@ $('#shutdownPc').onclick = async () => {
   if (!confirm('Matikan komputer dengan aman?\n\nBot ditutup rapi dulu, lalu Windows mati dalam 20 detik. Untuk menyalakan lagi, tekan tombol power: bot menyala sendiri.')) return;
   try { await api('/system/shutdown-pc', { method:'POST', body: JSON.stringify({ confirm: true }) }); } catch (err) { return; }
   sysOverlay('Komputer akan mati dalam 20 detik', 'Bot sudah ditutup rapi. Jangan cabut listrik sebelum komputer benar-benar mati.');
+};
+$('#diagnoseBot').onclick = async (e) => {
+  const button = e.target; const box = $('#diagnoseResult');
+  button.disabled = true; box.innerHTML = '<div class="small muted">Sedang memeriksa… tiap pemeriksaan dibatasi 10 detik, jadi paling lama sekitar 30 detik.</div>';
+  try {
+    const r = await api('/system/diagnose', { method:'POST', body: JSON.stringify({ confirm: true }) });
+    box.innerHTML = r.summary.map((item) => `<div class="small ${item.status === 'ok' ? '' : 'muted'}">${item.status === 'ok' ? '✅' : '⚠️'} ${esc(item.kalimat)}${item.kode ? ` (${esc(item.kode)})` : ''}</div>`).join('') + '<div class="small muted">Hasil lengkap ditulis di catatan (baris "TES DIAGNOSIS"). Kalau ada yang perlu dicek, kirim catatan itu ke developer.</div>';
+  } catch (err) { box.innerHTML = `<div class="small muted">Tes diagnosis gagal: ${esc(err.message)}</div>`; }
+  finally { button.disabled = false; }
 };
 function renderHandovers(i) {
   const box = $('#handoverNote');
@@ -2610,6 +2623,7 @@ async function loadPengaturan() {
     for (const n of ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays', 'logRetentionHours']) set('#settingsForm', n, values[n]);
     set('#settingsForm', 'holidays', (values.holidays || []).map((h) => `${h.from}${h.to !== h.from ? ' - ' + h.to : ''}${h.label ? ' ' + h.label : ''}`).join('\n'));
     $('#settingsForm [name=autoUpdate]').checked = values.autoUpdate !== false;
+    $('#settingsForm [name=logMessageText]').checked = values.logMessageText !== false;
     set('#recapForm', 'recapTo', (values.recapTo || []).map((n) => '0' + n.slice(2)).join(', '));
     set('#recapForm', 'recapAt', values.recapAt);
     $('#recapForm [name=alertsOn]').checked = values.alertsOn !== false;
@@ -2646,7 +2660,7 @@ async function saveForm(form, fields) {
   catch (err) { toast('Belum tersimpan: ' + err.message); }
   finally { btn.disabled = false; }
 }
-$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays', 'logRetentionHours', 'holidays', 'autoUpdate']); };
+$('#settingsForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['botName', 'csName', 'activeFrom', 'activeUntil', 'handoverHours', 'csReplyQuietMinutes', 'detailWaitDays', 'logRetentionHours', 'logMessageText', 'holidays', 'autoUpdate']); };
 $('#recapForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['recapTo', 'recapAt', 'alertsOn']); };
 $('#backupForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['backupDir']); };
 $('#autoForm').onsubmit = (e) => { e.preventDefault(); saveForm(e.target, ['autoMessages']); };

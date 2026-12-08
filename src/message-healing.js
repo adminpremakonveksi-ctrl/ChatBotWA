@@ -1,4 +1,5 @@
 import { withDeadline } from './deadline.js';
+import { quietError } from './quiet-log.js';
 
 export const recoverableDecrypt = (detail) => Boolean(detail?.key?.id && detail?.key?.remoteJid &&
     /invalid prekey id|missing signedprekey|no (matching )?sessions?|no session record|bad mac|key used already or never filled/i.test(String(detail.err?.message ?? detail.err ?? '')));
@@ -230,7 +231,12 @@ export class MessageHealing {
         if (!p.key.fromMe) return false;
         if (p.auto === undefined) {
             let verdict = null;
-            try { verdict = this.likelyAuto(p); } catch { verdict = null; }
+            try {
+                verdict = this.likelyAuto(p);
+            } catch (error) {
+                quietError(this.log, { kind: 'otomatis-toko', error, message: 'penentuan pesan otomatis toko tidak bisa dijalankan, pesan dianggap bukan otomatis', detail: { messageId: p.key?.id ?? null } });
+                verdict = null;
+            }
             p.auto = Boolean(verdict?.auto);
             p.autoReason = verdict?.reason ?? null;
             if (p.auto) {

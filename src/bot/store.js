@@ -13,12 +13,12 @@ import { cancelIncoming } from '../inbox.js';
 
 const local = () => `${utcOffsetMinutes() >= 0 ? '+' : ''}${utcOffsetMinutes()} minutes`;
 
-const COLUMNS = ['step', 'name', 'origin', 'product', 'return_step', 'handed_over_at', 'handover_reason', 'last_message_at', 'quantity', 'details', 'detail_index', 'misses', 'notes', 'offered_cs', 'order_info', 'introduced_at', 'confirm_cs_since', 'confirm_cs_reason', 'confirm_cs_asks', 'confirm_cs_asked_at', 'cs_needed', 'clarify_count', 'clarify_topic', 'retype_at'];
+const COLUMNS = ['step', 'name', 'origin', 'product', 'return_step', 'handed_over_at', 'handover_reason', 'last_message_at', 'quantity', 'details', 'detail_index', 'misses', 'notes', 'offered_cs', 'order_info', 'introduced_at', 'confirm_cs_since', 'confirm_cs_reason', 'confirm_cs_topic', 'confirm_cs_asks', 'confirm_cs_asked_at', 'cs_needed', 'clarify_count', 'clarify_topic', 'retype_at'];
 
 const EMPTY_CONVERSATION = {
     step: 'new', name: null, origin: null, product: null, return_step: null, quantity: null, details: null, detail_index: null, misses: 0,
-    notes: null, offered_cs: 0, order_info: null, introduced_at: null, confirm_cs_since: null, confirm_cs_reason: null, confirm_cs_asks: 0,
-    confirm_cs_asked_at: null, cs_needed: null, clarify_count: 0, clarify_topic: null, retype_at: null,
+    notes: null, offered_cs: 0, order_info: null, introduced_at: null, confirm_cs_since: null, confirm_cs_reason: null, confirm_cs_topic: null,
+    confirm_cs_asks: 0, confirm_cs_asked_at: null, cs_needed: null, clarify_count: 0, clarify_topic: null, retype_at: null,
 };
 
 const log = logger.child({ part: 'bot' });
@@ -57,7 +57,7 @@ export function loadConversation(sessionKey, jid, at = new Date()) {
         return {
             ...row, step: 'new', product: null, return_step: null, handed_over_at: null, handover_reason: null, quantity: null, details: null,
             detail_index: null, misses: 0, notes: null, offered_cs: 0, order_info: null, introduced_at: null,
-            confirm_cs_since: null, confirm_cs_reason: null, confirm_cs_asks: 0, confirm_cs_asked_at: null, cs_needed: null,
+            confirm_cs_since: null, confirm_cs_reason: null, confirm_cs_topic: null, confirm_cs_asks: 0, confirm_cs_asked_at: null, cs_needed: null,
             clarify_count: 0, clarify_topic: null, retype_at: null,
         };
     }
@@ -85,7 +85,7 @@ export function resetConversation(sessionKey, jid) {
     run(
         `UPDATE conversations SET step = 'new', product = NULL, return_step = NULL, handed_over_at = NULL, handover_reason = NULL,
          quantity = NULL, details = NULL, detail_index = NULL, misses = 0, notes = NULL, offered_cs = 0, order_info = NULL, introduced_at = NULL,
-         confirm_cs_since = NULL, confirm_cs_reason = NULL, confirm_cs_asks = 0, confirm_cs_asked_at = NULL, cs_needed = NULL,
+         confirm_cs_since = NULL, confirm_cs_reason = NULL, confirm_cs_topic = NULL, confirm_cs_asks = 0, confirm_cs_asked_at = NULL, cs_needed = NULL,
          clarify_count = 0, clarify_topic = NULL, retype_at = NULL
          WHERE session_key = ? AND jid = ?`,
         [sessionKey, jid],
@@ -116,12 +116,12 @@ export function confirmStats(hours = 24) {
 }
 
 export function expireConfirmations(at = new Date(), minutes = 15, { log: sink = log } = {}) {
-    const rows = all(`SELECT session_key, jid, confirm_cs_since, confirm_cs_reason FROM conversations WHERE confirm_cs_since IS NOT NULL`);
+    const rows = all(`SELECT session_key, jid, confirm_cs_since, confirm_cs_reason, confirm_cs_topic FROM conversations WHERE confirm_cs_since IS NOT NULL`);
     const expired = rows.filter((row) => minutesSince(row.confirm_cs_since, at) >= minutes);
 
     for (const row of expired) {
         run(
-            `UPDATE conversations SET confirm_cs_since = NULL, confirm_cs_asks = 0, cs_needed = ?, updated_at = ? WHERE session_key = ? AND jid = ?`,
+            `UPDATE conversations SET confirm_cs_since = NULL, confirm_cs_topic = NULL, confirm_cs_asks = 0, cs_needed = ?, updated_at = ? WHERE session_key = ? AND jid = ?`,
             [`${row.confirm_cs_reason || 'perlu CS'} (belum dikonfirmasi)`, now(), row.session_key, row.jid],
         );
         recordConfirm(row.session_key, row.jid, 'kedaluwarsa');
@@ -129,7 +129,7 @@ export function expireConfirmations(at = new Date(), minutes = 15, { log: sink =
             `SELECT text FROM message_log WHERE session_key = ? AND jid = ? AND direction = 'in' ORDER BY id DESC LIMIT 1`,
             [row.session_key, row.jid],
         )?.text ?? '';
-        const topik = confirmTopic(lastText, row.confirm_cs_reason);
+        const topik = row.confirm_cs_topic ?? confirmTopic(lastText, row.confirm_cs_reason);
         const menit = Math.round(minutesSince(row.confirm_cs_since, at));
         sink.info({ jid: row.jid, alasan: row.confirm_cs_reason, topik, menit }, `konfirmasi kedaluwarsa setelah ${menit} menit (topik ${topik}), chat ditandai perlu dibalas CS`);
     }
@@ -199,7 +199,7 @@ export function markHandover(sessionKey, jid, reason) {
     }
     saveConversation(sessionKey, jid, {
         step: 'handed_over', handed_over_at: now(), handover_reason: reason,
-        confirm_cs_since: null, confirm_cs_asks: 0, cs_needed: null, clarify_count: 0, clarify_topic: null,
+        confirm_cs_since: null, confirm_cs_topic: null, confirm_cs_asks: 0, cs_needed: null, clarify_count: 0, clarify_topic: null,
     });
     logMessage({ sessionKey, jid, direction: 'handover', text: reason });
     if (repeated) return;

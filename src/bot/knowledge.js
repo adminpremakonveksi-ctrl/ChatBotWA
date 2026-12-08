@@ -112,6 +112,7 @@ const FAQ_LIMIT = 6;
 export function knowledgeParts(media, { focus = null, at = new Date(), query = null, keep = [] } = {}) {
     const lean = Array.isArray(query);
     let trimmed = 0;
+    const sent = [];
     const products = listProducts();
     const full = (p) => !focus || focus.includes(p.key);
     const sendable = (key) => [
@@ -123,10 +124,11 @@ export function knowledgeParts(media, { focus = null, at = new Date(), query = n
     const shownTopics = lean ? pickRelevant(allTopics, (t) => `${t.title} ${t.content}`, query, TOPIC_LIMIT) : null;
     const topicLine = (t) => {
         const pinned = keep.some((fragment) => t.title.toLowerCase().includes(fragment));
-        if (!lean || pinned || shownTopics.has(t) || t.content.length <= SHORT_TOPIC) return `- ${t.title}: ${t.content || '(belum diisi toko: jawab akan ditanyakan ke CS)'}`;
-        trimmed++;
+        const whole = !lean || pinned || shownTopics.has(t) || t.content.length <= SHORT_TOPIC;
+        if (!whole) trimmed++;
+        sent.push({ judul: t.title, penuh: whole });
 
-        return `- ${t.title}: (isi ada, tidak ditampilkan karena tidak berkaitan dengan pesan ini)`;
+        return whole ? `- ${t.title}: ${t.content || '(belum diisi toko: jawab akan ditanyakan ke CS)'}` : `- ${t.title}: (isi ada, tidak ditampilkan karena tidak berkaitan dengan pesan ini)`;
     };
     const topics = allTopics.map(topicLine).join('\n');
 
@@ -159,7 +161,14 @@ export function knowledgeParts(media, { focus = null, at = new Date(), query = n
         .filter(Boolean)
         .join('\n\n');
 
-    return { text, trimmed };
+    const judul = [
+        ...sent,
+        ...shown.map((p) => ({ judul: p.name, penuh: true })),
+        ...others.map((p) => ({ judul: p.name, penuh: false })),
+        ...ofProduct.filter((f) => !lean || shownFaq.has(f)).map((f) => ({ judul: f.question, penuh: true })),
+    ];
+
+    return { text, trimmed, judul };
 }
 
 export const knowledgeBlock = (media, options = {}) => knowledgeParts(media, options).text;

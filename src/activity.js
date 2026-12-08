@@ -1,4 +1,6 @@
 import { all, now, run } from './db.js';
+import { logger } from './logger.js';
+import { quietError } from './quiet-log.js';
 
 
 const MAX_DETAIL = 500;
@@ -12,7 +14,8 @@ export function recordActivity({ source, page = null, action, detail = null }) {
             String(action).slice(0, 200),
             detail == null ? null : (typeof detail === 'string' ? detail : JSON.stringify(detail)).slice(0, MAX_DETAIL),
         ]);
-    } catch {
+    } catch (error) {
+        quietError(logger, { kind: 'aktivitas', error, message: 'aktivitas tidak tercatat di dashboard' });
     }
 }
 

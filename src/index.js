@@ -20,8 +20,12 @@ const handoverFields = (row) => (row.step === 'handed_over'
     ? { handover_text: handoverText(row.handover_reason, row.handed_over_at), handover_short: handoverShort(row.handover_reason) }
     : { handover_text: '', handover_short: '' });
 import { config, root } from './config.js';
-import { db, describeDatabase, getSetting, now, run } from './db.js';
-import { logger } from './logger.js';
+import { db, describeDatabase, getSetting, now, run, setSetting } from './db.js';
+import { incidentLineOf, logger, writeRecording } from './logger.js';
+import { cleanIncidents } from './log-retention.js';
+import { completePendingIncidents, enableIncidents, recordIncident } from './incident-log.js';
+import { quietError } from './quiet-log.js';
+import { diagnose } from './diagnose.js';
 import { errorsSince, latestErrorId } from './errors.js';
 import { describeRequest, listActivity, recordActivity } from './activity.js';
 import { WORD_LISTS, addWord, removeWord, updateWord, wordRows } from './bot/words.js';
@@ -294,9 +298,16 @@ app.post('/system/restart', wrap(async (req, res) => {
     logger.info('bot dinyalakan ulang dari dashboard');
     res.json({ ok: true });
     setTimeout(async () => {
-        await systemActions.close().catch(() => {});
+        await systemActions.close().catch((error) => {
+            quietError(logger, { kind: 'tutup-sebelum-nyala-ulang', error, message: 'penutupan rapi sebelum bot dinyalakan ulang gagal' });
+        });
         systemActions.exit(0);
     }, 300).unref?.();
+}));
+
+app.post('/system/diagnose', wrap(async (req, res) => {
+    needConfirm(req);
+    res.json(await diagnose({ manager }));
 }));
 
 app.post('/system/shutdown-pc', wrap(async (req, res) => {
@@ -305,7 +316,9 @@ app.post('/system/shutdown-pc', wrap(async (req, res) => {
     logger.info('komputer dimatikan dari dashboard');
     res.json({ ok: true, seconds: SHUTDOWN_SECONDS });
     setTimeout(async () => {
-        await systemActions.close().catch(() => {});
+        await systemActions.close().catch((error) => {
+            quietError(logger, { kind: 'tutup-sebelum-mati', error, message: 'penutupan rapi sebelum komputer dimatikan gagal' });
+        });
         systemActions.shutdownPc((error) => {
             if (!error) return;
             logger.error({ err: error.message }, 'komputer gagal dimatikan, bot dinyalakan ulang');
@@ -402,11 +415,21 @@ app.get('/catalog', wrap(async (req, res) => {
 }));
 
 app.post('/catalog/test', wrap(async (req, res) => {
-    const session = await manager.defaultSession().catch(() => null);
+    const session = await manager.defaultSession().catch((error) => {
+        quietError(logger, { kind: 'sesi-tes-katalog', error, message: 'nomor WhatsApp untuk tes katalog belum bisa dipakai' });
+
+        return null;
+    });
     const result = session
         ? await session.testCatalog(phoneFromLink(req.body?.url))
         : { ok: false, reason: 'belum_tersambung', phone: null, source: null, message: 'Belum ada nomor WhatsApp yang didaftarkan.', advice: 'Tambahkan nomor dan scan QR di kartu WhatsApp, lalu coba lagi.' };
-    const synced = result.ok ? await session.syncCatalog().catch(() => null) : null;
+    const synced = result.ok
+        ? await session.syncCatalog().catch((error) => {
+            quietError(logger, { kind: 'sinkron-setelah-tes-katalog', error, message: 'katalog gagal dibaca setelah tes koneksi berhasil' });
+
+            return null;
+        })
+        : null;
 
     res.json({ result, synced, ...catalogStatus() });
 }));
@@ -705,7 +728,9 @@ async function closeBot() {
         markCleanStop();
         logger.info('menutup bot');
         await manager.shutdown();
-        await bot.drain().catch(() => {});
+        await bot.drain().catch((error) => {
+            quietError(logger, { kind: 'drain-tutup', error, message: 'antrean pesan tidak selesai saat bot ditutup' });
+        });
         db.close();
     })();
 
@@ -731,13 +756,23 @@ export const systemActions = {
 };
 
 async function main() {
+    enableIncidents({
+        dir: config.logsDir,
+        store: { get: getSetting, set: setSetting },
+        cleanup: (options) => cleanIncidents(options),
+    });
     describeDatabase();
     loadSettings();
     loadAiSettings();
+    const completed = completePendingIncidents({ log: logger });
+    if (completed) logger.info({ berkas: completed }, 'bukti kejadian dari sesi sebelumnya dilengkapi');
     const boot = markBoot({ flagFile: path.join(path.dirname(config.dbPath), 'berhenti-baik.flag') });
     const facts = bootFacts({ boot, version: installedVersion() ?? packageVersion, folder: root, database: config.dbPath, lastBeat: lastBeat() });
     logger.info(facts.environment, 'lingkungan bot');
-    if (facts.abrupt) logger.info(facts.abrupt, 'bot berhenti tanpa ditutup rapi');
+    if (facts.abrupt) {
+        logger.info(facts.abrupt, 'bot berhenti tanpa ditutup rapi');
+        recordIncident({ reason: 'bot berhenti tanpa ditutup rapi', log: logger, line: incidentLineOf(30, 'bot berhenti tanpa ditutup rapi', facts.abrupt) });
+    }
     const released = releaseAutoHandovers();
     if (released.length) logger.info({ chat: released.length }, 'chat dikembalikan ke bot: yang dikira CS ternyata pesan otomatis');
     reportUpdateResult();
@@ -782,6 +817,7 @@ async function main() {
 }
 
 const crash = (label) => (reason) => {
+    writeRecording(label, 'jatuh');
     logger.error({ err: reason?.message ?? String(reason), stack: reason?.stack }, label);
     setTimeout(() => process.exit(1), 500).unref();
 };

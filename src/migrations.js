@@ -733,6 +733,12 @@ CREATE TABLE IF NOT EXISTS ai_scenarios (
                   )`).run();
         },
     },
+    {
+        id: '036_confirm_topic_of_the_question',
+        up(db) {
+            if (!hasColumn(db, 'conversations', 'confirm_cs_topic')) db.exec('ALTER TABLE conversations ADD COLUMN confirm_cs_topic TEXT');
+        },
+    },
 ];
 
 export function addAwayMessage(db) {

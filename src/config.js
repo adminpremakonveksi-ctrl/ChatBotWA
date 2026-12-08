@@ -38,6 +38,10 @@ export const config = {
     printQrInTerminal: text('PRINT_QR', 'true') !== 'false',
     allowGroups: text('ALLOW_GROUPS') === 'true',
 
+    logging: {
+        messageText: text('LOG_MESSAGE_TEXT', 'true') !== 'false',
+    },
+
     bot: {
         botName: text('BOT_NAME', 'Mawar'),
         csName: text('CS_NAME', 'Anggun'),

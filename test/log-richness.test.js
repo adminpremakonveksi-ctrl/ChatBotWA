@@ -197,6 +197,23 @@ test('the confirmation question and its expiry name the topic', async () => {
     assert.equal(confirmTopic('', 'produk di luar data'), 'produk di luar data');
 });
 
+test('a repeated confirmation keeps the topic of the original question, not the word the customer answered with', async () => {
+    fresh();
+    lines.length = 0;
+    const asked = await turn({ step: 'chat' }, { text: 'kak, harga kaos sablon dan ongkir ke Surabaya berapa?' }, async () => answer({ handover: true, reason: 'tidak_bisa_bantu' }));
+    assert.equal(asked.patch.confirm_cs_topic, 'ongkir');
+    assert.equal(findLine(/^menanyakan konfirmasi serah-terima ke CS \(topik /)[0].topik, 'ongkir');
+
+    saveConversation(SESSION, CUSTOMER, { ...asked.patch });
+    lines.length = 0;
+    const declined = await turn(loadConversation(SESSION, CUSTOMER), { text: 'tidak' }, async () => answer({ handover: true, reason: 'tidak_bisa_bantu' }));
+    const repeat = findLine(/^konfirmasi belum 30 menit, chat ditandai perlu dibalas CS tanpa bertanya lagi$/);
+    assert.ok(repeat, 'the second hand-over inside thirty minutes is logged without asking again');
+    assert.equal(repeat[0].topik, 'ongkir', 'the topic comes from the stored question, not from "tidak"');
+    assert.equal(declined.patch.cs_needed, 'bot tidak bisa membantu (belum dikonfirmasi)');
+    assert.equal(declined.patch.confirm_cs_topic, null, 'the answered question is closed');
+});
+
 test('the introduction says why it was sent before the first answer', async () => {
     fresh();
     lines.length = 0;

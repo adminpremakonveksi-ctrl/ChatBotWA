@@ -367,11 +367,11 @@ export async function askChat(input, { media, fetchImpl } = {}) {
     const query = lean ? relevanceQuery({ text: input.text, history: input.history, productName: input.order?.produk ? productName(input.order.produk) : '' }) : null;
     const parts = knowledgeParts(media, { ...options, query, keep: ALWAYS_SHOWN });
     const extra = config.ollama.rewrite && lean && parts.trimmed;
-    const full = () => answerWith(input, knowledgeParts(media, options).text, { media, fetchImpl });
+    const full = () => answerWith(input, knowledgeParts(media, options), { media, fetchImpl, lean: false });
     let result;
 
     try {
-        result = await answerWith(input, parts.text, { media, fetchImpl });
+        result = await answerWith(input, parts, { media, fetchImpl, lean });
     } catch (error) {
         if (extra && error.refused) return full();
         throw error;
@@ -382,23 +382,25 @@ export async function askChat(input, { media, fetchImpl } = {}) {
     return result;
 }
 
-async function answerWith(input, shopData, { media, fetchImpl }) {
+async function answerWith(input, parts, { media, fetchImpl, lean = false }) {
     const order = input.order ?? { produk: null, jawaban: {} };
-    const knowledge = `${timeBlock(input.now)}\n\n${shopData}`;
+    const knowledge = `${timeBlock(input.now)}\n\n${parts.text}`;
     const system = systemPrompt(order, knowledge, { greeted: Boolean(input.greeted) });
     const user = userTurn(input);
     const allowed = `${knowledge}\n${user}`;
     const deps = fetchImpl ? { fetchImpl } : {};
     let messages = [{ role: 'user', content: user }];
     let refused = null;
+    let meta = null;
 
     for (let attempt = 1; attempt <= maxCalls(); attempt++) {
         let answer;
         let raw;
         try {
-            ({ answer, raw } = await ollamaJson({ system, messages, schema: schema(), temperature: 0.3 }, deps));
+            ({ answer, raw, meta } = await ollamaJson({ system, messages, schema: schema(), temperature: 0.3 }, deps));
         } catch (error) {
-            if (!error.badJson || attempt >= maxCalls()) throw error;
+            meta = error.meta ?? meta;
+            if (!error.badJson || attempt >= maxCalls()) throw Object.assign(error, { meta });
 
             refused = { reply: error.raw, problem: error.message };
             messages = [
@@ -430,10 +432,14 @@ async function answerWith(input, shopData, { media, fetchImpl }) {
                 product: typeof answer?.produk === 'string' ? answer.produk.trim() : '',
                 answered: Array.isArray(answer?.terjawab) ? answer.terjawab : [],
                 thought: thoughtOf(answer?.pikir),
+                fakta: String(answer?.pikir?.fakta ?? '').trim().slice(0, 200),
+                belumTahu: missing,
+                pengetahuan: { judul: Array.isArray(parts.judul) ? parts.judul : [], hematToken: Boolean(lean), tokenPrompt: Math.ceil((system.length + user.length) / 3.6) },
+                ai: meta,
             };
         }
 
-        if (attempt >= maxCalls()) throw Object.assign(new Error(`balasan AI ditolak: ${problem}`), { reply, refused: true });
+        if (attempt >= maxCalls()) throw Object.assign(new Error(`balasan AI ditolak: ${problem}`), { reply, refused: true, meta });
 
         refused = { reply, problem };
         messages = [
@@ -560,6 +566,7 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
     };
     const clearConfirm = () => {
         patch.confirm_cs_since = null;
+        patch.confirm_cs_topic = null;
         patch.confirm_cs_asks = 0;
     };
     const markNeeded = (reason) => {
@@ -572,9 +579,10 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
         markNeeded(conv.confirm_cs_reason);
         confirmLog('kedaluwarsa');
         const waited = Math.round(minutesSince(conv.confirm_cs_since));
+        const topik = conv.confirm_cs_topic ?? confirmTopic(input.text, conv.confirm_cs_reason);
         logger.info(
-            { alasan: conv.confirm_cs_reason, topik: confirmTopic(input.text, conv.confirm_cs_reason), menit: waited },
-            `konfirmasi kedaluwarsa setelah ${waited} menit (topik ${confirmTopic(input.text, conv.confirm_cs_reason)}), chat ditandai perlu dibalas CS`,
+            { alasan: conv.confirm_cs_reason, topik, menit: waited },
+            `konfirmasi kedaluwarsa setelah ${waited} menit (topik ${topik}), chat ditandai perlu dibalas CS`,
         );
     } else if (conv.confirm_cs_since) {
         const answer = confirmAnswer(input.text);
@@ -636,20 +644,23 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
         }
         const lastAsk = conv.confirm_cs_asked_at ? minutesSince(conv.confirm_cs_asked_at) : Infinity;
         if (lastAsk < CONFIRM_REPEAT_MINUTES) {
+            const topik = conv.confirm_cs_topic ?? confirmTopic(input.text, reason);
             patch.cs_needed = `${reason} (belum dikonfirmasi)`;
-            logger.info({ alasan: reason, topik: confirmTopic(input.text, reason), menitSejakTanya: Math.round(lastAsk) }, 'konfirmasi belum 30 menit, chat ditandai perlu dibalas CS tanpa bertanya lagi');
+            logger.info({ alasan: reason, topik, menitSejakTanya: Math.round(lastAsk) }, 'konfirmasi belum 30 menit, chat ditandai perlu dibalas CS tanpa bertanya lagi');
             return;
         }
+        const topik = confirmTopic(input.text, reason);
         for (let index = actions.length - 1; index >= 0; index--) if (actions[index].type === 'text') actions.splice(index, 1);
         say(text);
         patch.confirm_cs_since = stampNow();
         patch.confirm_cs_reason = reason;
+        patch.confirm_cs_topic = topik;
         patch.confirm_cs_asks = 1;
         patch.confirm_cs_asked_at = stampNow();
         patch.cs_needed = null;
         special = true;
         confirmLog('tanya');
-        logger.info({ alasan: reason, topik: confirmTopic(input.text, reason) }, `menanyakan konfirmasi serah-terima ke CS (topik ${confirmTopic(input.text, reason)})`);
+        logger.info({ alasan: reason, topik }, `menanyakan konfirmasi serah-terima ke CS (topik ${topik})`);
     };
     const clarifyOrOffer = (reason) => {
         const topic = r.product || norm(input.text).split(' ').slice(0, 3).join(' ') || 'umum';
@@ -808,7 +819,9 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
             : 'AI gagal membalas: bot diam untuk pesan ini');
         recordAi({ who: input.who, message: input.text, reply: error.reply ?? '', problem: error.message, outcome: error.refused ? 'diam' : 'error' });
 
-        return { actions, patch, silent: error.message, retryable };
+        const held = /^balasan AI ditolak: (.+)$/.exec(String(error.message ?? ''));
+
+        return { actions, patch, silent: error.message, retryable, guard: held ? held[1].slice(0, 120) : null, ai: error.meta ?? null };
     }
 
     const told = validProduct(answer.product);
@@ -878,5 +891,14 @@ export async function chatTurn(conversation, input, { media, ask = askChat, fetc
 
     if (!complete && !otherHandover && !special) askNameOnce();
 
-    return { actions, patch, thought: answer.thought ?? '', unanswered: answer.gap ? { question: input.text, missing: answer.missing, product: order.produk } : null };
+    return {
+        actions,
+        patch,
+        thought: answer.thought ?? '',
+        fakta: answer.fakta ?? null,
+        belumTahu: answer.belumTahu ?? null,
+        pengetahuan: answer.pengetahuan ?? null,
+        ai: answer.ai ?? null,
+        unanswered: answer.gap ? { question: input.text, missing: answer.missing, product: order.produk } : null,
+    };
 }

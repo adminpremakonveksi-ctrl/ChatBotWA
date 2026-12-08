@@ -6,6 +6,7 @@ import { getSetting, setSetting } from './db.js';
 import { errorsSince, latestErrorId } from './errors.js';
 import { healed } from './heal-log.js';
 import { logger } from './logger.js';
+import { quietError } from './quiet-log.js';
 
 const log = logger.child({ part: 'alerts' });
 
@@ -218,7 +219,11 @@ export async function checkAlerts({ manager, bot }, at = Date.now()) {
         return { sent: [] };
     }
 
-    const session = await manager.defaultSession().catch(() => null);
+    const session = await manager.defaultSession().catch((error) => {
+        quietError(log, { kind: 'sesi-rekap', error, message: 'nomor WhatsApp untuk peringatan pemilik belum bisa dipakai' });
+
+        return null;
+    });
     if (!session || session.state !== 'connected') return { sent: [] };
 
     const sent = [];

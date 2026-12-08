@@ -76,13 +76,19 @@ export async function ollamaJson({ system, user, schema, temperature = 0, messag
     lastCall = { ok: true, at: new Date().toISOString(), ms: Date.now() - started, error: null, slot };
 
     const raw = String(body.message?.content ?? '');
+    const meta = {
+        model: String(body.model ?? config.ollama.model).slice(0, 60),
+        ms: lastCall.ms,
+        tokenMasuk: Number.isFinite(Number(body.prompt_eval_count)) ? Number(body.prompt_eval_count) : null,
+        tokenKeluar: Number.isFinite(Number(body.eval_count)) ? Number(body.eval_count) : null,
+    };
     try {
         const answer = parseJson(raw);
         recordAiUsage(false);
-        return { answer, raw };
+        return { answer, raw, meta };
     } catch (error) {
         recordAiUsage(true);
-        throw Object.assign(new Error(`Ollama membalas JSON rusak: ${error.message}`), { raw, badJson: true });
+        throw Object.assign(new Error(`Ollama membalas JSON rusak: ${error.message}`), { raw, badJson: true, meta });
     }
 }
 
