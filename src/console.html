@@ -1479,7 +1479,11 @@ $('#diagnoseBot').onclick = async (e) => {
   button.disabled = true; box.innerHTML = '<div class="small muted">Sedang memeriksa… tiap pemeriksaan dibatasi 10 detik, jadi paling lama sekitar 30 detik.</div>';
   try {
     const r = await api('/system/diagnose', { method:'POST', body: JSON.stringify({ confirm: true }) });
-    box.innerHTML = r.summary.map((item) => `<div class="small ${item.status === 'ok' ? '' : 'muted'}">${item.status === 'ok' ? '✅' : '⚠️'} ${esc(item.kalimat)}${item.kode ? ` (${esc(item.kode)})` : ''}</div>`).join('') + '<div class="small muted">Hasil lengkap ditulis di catatan (baris "TES DIAGNOSIS"). Kalau ada yang perlu dicek, kirim catatan itu ke developer.</div>';
+    const head = r.headline;
+    const steps = head.langkah.map((text) => `<li>${esc(text)}</li>`).join('');
+    const notes = head.catatan.map((text) => `<li>${esc(text)}</li>`).join('');
+    const detail = r.summary.map((item) => `<div class="small ${item.status === 'ok' ? '' : 'muted'}">${item.status === 'ok' ? '✅' : '⚠️'} ${esc(item.kalimat)}${item.kode ? ` (${esc(item.kode)})` : ''}</div>`).join('');
+    box.innerHTML = `<div style="font-size:16px;font-weight:700">${head.aman ? '✅' : '⚠️'} ${esc(head.judul)}</div>${steps ? `<ol class="small">${steps}</ol>` : ''}${notes ? `<div class="small muted">Catatan kecil:</div><ul class="small muted">${notes}</ul>` : ''}<details><summary class="small muted">Rincian untuk developer</summary>${detail}<div class="small muted">Hasil lengkap ditulis di catatan (baris "TES DIAGNOSIS"). Kalau ada yang perlu dicek, kirim catatan itu ke developer.</div></details>`;
   } catch (err) { box.innerHTML = `<div class="small muted">Tes diagnosis gagal: ${esc(err.message)}</div>`; }
   finally { button.disabled = false; }
 };
@@ -1526,21 +1530,24 @@ async function loadConvs() {
   if (openKey) openConv(...openKey, true);
 }
 const CS_REASONS = ['CS membalas', 'diambil alih dari konsol'];
-const whoHas = (c) => (c.step !== 'handed_over' ? 'bot' : CS_REASONS.includes(c.handover_reason) ? 'cs' : 'wait');
+const whoHas = (c) => (c.step !== 'handed_over' ? (c.tidak_dibalas_karena ? 'none' : 'bot') : CS_REASONS.includes(c.handover_reason) ? 'cs' : 'wait');
 const WHO = {
+  none: { icon: '🕓', label: 'Belum dibalas bot', pill: 'quiet' },
   bot: { icon: '🤖', label: 'Ditangani bot', pill: 'good' },
   wait: { icon: '🙋', label: 'Menunggu CS', pill: 'warn' },
   cs: { icon: '💬', label: 'Ditangani CS', pill: 'quiet' },
 };
+const NOT_ANSWERED = { 'di luar jam bot': 'Di luar jam bot', 'nomor pemilik (rekap)': 'Nomor pemilik, tidak dibalas bot' };
 function whoPill(c) {
   if (c.cs_needed) return `<span class="pill warn"><b>🙋 Perlu dibalas CS</b> · ${esc(c.cs_needed)}</span>`;
   const w = WHO[whoHas(c)];
+  if (whoHas(c) === 'none') return `<span class="pill quiet"><b>${NOT_ANSWERED[c.tidak_dibalas_karena] || 'Belum dibalas bot'}</b></span>`;
   const why = whoHas(c) === 'bot' ? (STEP_LABEL[c.step] || c.step) : (c.handover_short || c.handover_reason || '');
   return `<span class="pill ${w.pill}"><b>${w.icon} ${w.label}</b>${why ? ' · ' + esc(why) : ''}</span>`;
 }
 function renderConvs() {
   const q = $('#convSearch').value.trim().toLowerCase();
-  const counts = { all: convs.length, bot: 0, wait: 0, cs: 0 };
+  const counts = { all: convs.length, bot: 0, wait: 0, cs: 0, none: 0 };
   convs.forEach((c) => counts[whoHas(c)]++);
   $$('#convFilters [data-n]').forEach((b) => { b.textContent = counts[b.dataset.n] || ''; });
   const list = convs.filter((c) => {
@@ -1569,6 +1576,8 @@ function whoBanner(c) {
   const who = whoHas(c), w = WHO[who];
   const why = c.cs_needed
     ? `Bot sudah menanyakan izin serah-terima dan pelanggan belum menjawab jelas. <b>CS perlu membalas</b>: ${esc(c.cs_needed)}.`
+    : who === 'none'
+    ? (c.tidak_dibalas_karena === 'di luar jam bot' ? 'Pesan terakhir masuk di luar jam aktif bot, jadi belum dibalas bot. CS bisa membalasnya.' : 'Ini nomor pemilik toko, jadi bot tidak membalasnya.')
     : who === 'bot'
     ? (info && info.botActive === false
       ? `Bot menangani chat ini hanya di jam aktifnya, dan sekarang di luar jam aktif. Pesan baru menunggu CS sampai bot aktif lagi.`

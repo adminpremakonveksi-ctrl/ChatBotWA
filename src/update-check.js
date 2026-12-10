@@ -8,7 +8,7 @@ const FIRST_CHECK_MS = 60 * 1000;
 const EVERY_MS = 6 * 60 * 60 * 1000;
 const TIMEOUT_MS = 15 * 1000;
 
-const state = { available: false, latest: null, latestSha: null, installed: null, checkedAt: null, error: null };
+const state = { available: false, latest: null, latestSha: null, installed: null, checkedAt: null, error: null, source: null };
 let warnedFor = null;
 
 export const readRepo = (text) => {
@@ -26,7 +26,73 @@ const readFile = (file) => {
     }
 };
 
-export async function checkUpdate({ dir = root, fetchImpl = fetch } = {}) {
+const USER_AGENT = 'ChatBot-Prema-Updater';
+const API_PAUSE_MS = 30 * 60 * 1000;
+const FALLBACK_LOG_EVERY_MS = 60 * 60 * 1000;
+
+let apiPausedUntil = 0;
+let fallbackLoggedAt = 0;
+
+const getText = async (fetchImpl, url, headers) => {
+    const response = await fetchImpl(url, { headers: { 'User-Agent': USER_AGENT, ...headers }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!response.ok) throw Object.assign(new Error(`GitHub menjawab ${response.status}`), { status: response.status });
+
+    return response;
+};
+
+const fromApi = async (fetchImpl, repo) => {
+    const response = await getText(fetchImpl, `https://api.github.com/repos/${repo.owner}/${repo.repo}/commits/${repo.branch}`, { Accept: 'application/vnd.github+json' });
+
+    return String((await response.json())?.sha ?? '');
+};
+
+const fromAtom = async (fetchImpl, repo) => {
+    const response = await getText(fetchImpl, `https://github.com/${repo.owner}/${repo.repo}/commits/${repo.branch}.atom`);
+
+    return String(await response.text()).match(/Grit::Commit\/([0-9a-f]{40})/)?.[1] ?? '';
+};
+
+const fromRefs = async (fetchImpl, repo) => {
+    const response = await getText(fetchImpl, `https://github.com/${repo.owner}/${repo.repo}.git/info/refs?service=git-upload-pack`);
+    const branch = repo.branch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+    return String(await response.text()).match(new RegExp(`([0-9a-f]{40}) refs/heads/${branch}(?=[\\0\\s]|$)`))?.[1] ?? '';
+};
+
+const sources = [
+    ['api', fromApi],
+    ['atom', fromAtom],
+    ['refs', fromRefs],
+];
+
+const failureReason = (error) => error.status ? `status ${error.status}` : String(error.cause?.code ?? error.code ?? error.message);
+
+async function latestSha(fetchImpl, repo, now) {
+    const failures = [];
+    for (const [source, read] of sources) {
+        if (source === 'api' && now < apiPausedUntil) {
+            failures.push({ source, reason: 'dijeda setelah GitHub menolak', message: null });
+            continue;
+        }
+        try {
+            const sha = await read(fetchImpl, repo);
+            if (!sha) throw new Error('GitHub tidak memberi nomor versi');
+            if (failures.length && now - fallbackLoggedAt >= FALLBACK_LOG_EVERY_MS) {
+                fallbackLoggedAt = now;
+                logger.info({ sumber: source, alasan: failures.map((f) => `${f.source}: ${f.reason}`) }, 'cek versi terbaru memakai jalur cadangan');
+            }
+
+            return { sha, source };
+        } catch (error) {
+            if (source === 'api' && (error.status === 403 || error.status === 429)) apiPausedUntil = now + API_PAUSE_MS;
+            failures.push({ source, reason: failureReason(error), message: error.message });
+        }
+    }
+
+    throw new Error(failures.find((f) => f.message)?.message ?? 'versi terbaru tidak terbaca');
+}
+
+export async function checkUpdate({ dir = root, fetchImpl = fetch, now = Date.now } = {}) {
     if (fs.existsSync(path.join(dir, '.git'))) return { ...state, skipped: 'git' };
 
     const installed = readFile(path.join(dir, 'data', 'versi.txt'))?.trim() || null;
@@ -36,16 +102,11 @@ export async function checkUpdate({ dir = root, fetchImpl = fetch } = {}) {
     state.installed = installed.slice(0, 7);
     state.checkedAt = new Date().toISOString();
     try {
-        const response = await fetchImpl(`https://api.github.com/repos/${repo.owner}/${repo.repo}/commits/${repo.branch}`, {
-            headers: { 'User-Agent': 'ChatBot-Prema-Updater', Accept: 'application/vnd.github+json' },
-            signal: AbortSignal.timeout(TIMEOUT_MS),
-        });
-        if (!response.ok) throw new Error(`GitHub menjawab ${response.status}`);
-        const sha = String((await response.json())?.sha ?? '');
-        if (!sha) throw new Error('GitHub tidak memberi nomor versi');
+        const { sha, source } = await latestSha(fetchImpl, repo, now());
 
         state.latest = sha.slice(0, 7);
         state.latestSha = sha;
+        state.source = source;
         state.available = sha !== installed;
         state.error = null;
         if (state.available && warnedFor !== sha) {

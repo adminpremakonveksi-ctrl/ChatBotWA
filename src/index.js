@@ -25,6 +25,8 @@ import { db, describeDatabase, getSetting, now, run, setSetting } from './db.js'
 import { incidentLineOf, logger, writeRecording } from './logger.js';
 import { cleanIncidents } from './log-retention.js';
 import { completePendingIncidents, enableIncidents, recordIncident } from './incident-log.js';
+import { describeError } from './error-detail.js';
+import { createRejectionPolicy, handleLibraryRejection } from './library-rejection.js';
 import { quietError } from './quiet-log.js';
 import { diagnose } from './diagnose.js';
 import { errorsSince, latestErrorId } from './errors.js';
@@ -826,7 +828,18 @@ const crash = (label) => (reason) => {
     setTimeout(() => process.exit(1), 500).unref();
 };
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-    process.on('unhandledRejection', crash('error tak tertangani (promise), bot dinyalakan ulang'));
+    const crashOnRejection = crash('error tak tertangani (promise), bot dinyalakan ulang');
+    const tooManyRejections = createRejectionPolicy();
+    process.on('unhandledRejection', (reason) => {
+        if (handleLibraryRejection(reason, logger)) return;
+        if (tooManyRejections()) return crashOnRejection(reason);
+        quietError(logger, {
+            kind: 'penolakan-tak-tertangani',
+            error: reason,
+            message: 'ada galat yang tidak tertangkap, bot tetap berjalan',
+            detail: { rincian: describeError(reason), stack: reason?.stack },
+        });
+    });
     process.on('uncaughtException', crash('error tak tertangani, bot dinyalakan ulang'));
     let shuttingDown = false;
     for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK']) {

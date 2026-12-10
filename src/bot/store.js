@@ -5,7 +5,7 @@ import { healed } from '../heal-log.js';
 import { logger } from '../logger.js';
 import { CS_REASONS, UNREADABLE_OWN, csQuietMinutes, minutesSince, resumeStep, returnMinutes, returnsToBot } from './handover-reasons.js';
 import { confirmTopic } from './confirm-topic.js';
-import { utcOffsetMinutes } from './schedule.js';
+import { isBotActive, utcOffsetMinutes } from './schedule.js';
 import { normalise } from '../text.js';
 import { wordSet } from './words.js';
 import { cancelDeliveries } from '../delivery.js';
@@ -261,20 +261,52 @@ export function stats(days = 30) {
 
 export const phoneOf = (jid) => (jid.endsWith('@s.whatsapp.net') ? jid.split('@')[0].split(':')[0] : null);
 
+export const OWNER_LABEL = 'nomor pemilik (rekap)';
+const OUTSIDE_HOURS_LABEL = 'di luar jam bot';
+
+function unansweredReason(row) {
+    if (config.recap.to.includes(phoneOf(row.jid))) return OWNER_LABEL;
+    if (config.bot.forceMode || !row.last_in_at || row.replied_after_last_in) return null;
+
+    return isBotActive(toDate(row.last_in_at)) ? null : OUTSIDE_HOURS_LABEL;
+}
+
 export function listConversations(since) {
     return all(
-        `SELECT c.*,
+        `SELECT c.*, k.session_key AS chat_session, k.jid AS chat_jid,
+                (SELECT MAX(m.created_at) FROM message_log m
+                  WHERE m.session_key = k.session_key AND m.jid = k.jid AND m.direction NOT IN ('step', 'confirm')) AS last_log_at,
                 (SELECT text FROM message_log m
-                  WHERE m.session_key = c.session_key AND m.jid = c.jid AND m.direction = 'in'
+                  WHERE m.session_key = k.session_key AND m.jid = k.jid AND m.direction = 'in'
                   ORDER BY m.id DESC LIMIT 1) AS last_text,
                 (SELECT COUNT(*) FROM message_log m
-                  WHERE m.session_key = c.session_key AND m.jid = c.jid AND m.direction = 'in'
-                    AND m.created_at >= ?) AS incoming
-         FROM conversations c
-         WHERE c.last_message_at >= ?
-         ORDER BY c.last_message_at DESC`,
-        [since, since],
-    ).map((row) => ({ ...row, phone: phoneOf(row.jid) }));
+                  WHERE m.session_key = k.session_key AND m.jid = k.jid AND m.direction = 'in'
+                    AND m.created_at >= ?) AS incoming,
+                (SELECT m.created_at FROM message_log m
+                  WHERE m.session_key = k.session_key AND m.jid = k.jid AND m.direction = 'in'
+                  ORDER BY m.id DESC LIMIT 1) AS last_in_at,
+                EXISTS (SELECT 1 FROM message_log o
+                  WHERE o.session_key = k.session_key AND o.jid = k.jid AND o.direction IN ('out', 'cs')
+                    AND o.id > COALESCE((SELECT MAX(i.id) FROM message_log i
+                      WHERE i.session_key = k.session_key AND i.jid = k.jid AND i.direction = 'in'), 0)) AS replied_after_last_in
+         FROM (SELECT session_key, jid FROM conversations WHERE last_message_at >= ?
+               UNION
+               SELECT session_key, jid FROM message_log WHERE direction = 'in' AND created_at >= ?) k
+         LEFT JOIN conversations c ON c.session_key = k.session_key AND c.jid = k.jid`,
+        [since, since, since],
+    )
+        .map(({ chat_session, chat_jid, last_log_at, last_in_at, replied_after_last_in, last_text, incoming, ...row }) => {
+            const base = {
+                ...(row.session_key ? row : { ...EMPTY_CONVERSATION, session_key: chat_session, jid: chat_jid }),
+                last_text,
+                incoming,
+            };
+            const lastAt = [row.last_message_at, last_log_at].filter(Boolean).sort().pop() ?? null;
+            const chat = { ...base, last_message_at: lastAt, phone: phoneOf(chat_jid), stored: Boolean(row.session_key) };
+
+            return { ...chat, tidak_dibalas_karena: unansweredReason({ jid: chat_jid, last_in_at, replied_after_last_in }) };
+        })
+        .sort((a, b) => (a.last_message_at < b.last_message_at ? 1 : a.last_message_at > b.last_message_at ? -1 : 0));
 }
 
 export function messagesOf(sessionKey, jid, limit = 200) {

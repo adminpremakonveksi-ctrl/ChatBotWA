@@ -7,7 +7,7 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { config } from '../src/config.js';
-import { DIAGNOSE_HEADER, diagnose, summaryOf } from '../src/diagnose.js';
+import { DIAGNOSE_HEADER, diagnose, headlineOf, summaryOf } from '../src/diagnose.js';
 import { logger } from '../src/logger.js';
 
 const capture = () => {
@@ -173,4 +173,73 @@ test('the plain sentences name each check in words a client understands', () => 
     assert.equal(summary[0].kode, 'ENOTFOUND');
     assert.match(summaryOf({ disk: { status: 'ok', detail: 'ruang bebas 900 MB' } })[0].kalimat, /Ruang disk: baik/);
     assert.ok(logger);
+});
+
+test('the pre-key check uses the live socket of the session, because the manager list only returns status summaries without it', async () => {
+    await withDir(async (dir) => {
+        const liveSocket = { query: async () => ({}), generateMessageTag: () => 'tag' };
+        const received = [];
+        const manager = {
+            list: () => [{ key: 'utama', state: 'connected', connected: true, phoneNumber: '62812' }],
+            get: (key) => (key === 'utama' ? { socket: liveSocket } : null),
+        };
+        const result = await diagnose({
+            manager,
+            probe: async () => snapshot(),
+            adapters: async () => ({ ok: true, items: [] }),
+            prekeys: async ({ socket }) => {
+                received.push(socket);
+                return { ok: true, count: 42, uploaded: 0 };
+            },
+            dir,
+            log: capture(),
+        });
+
+        assert.deepEqual(received, [liveSocket]);
+        assert.equal(result.checks.kunciSekaliPakai.status, 'ok');
+    });
+});
+
+test('the pre-key check says not connected only when the session has no socket', async () => {
+    await withDir(async (dir) => {
+        const manager = {
+            list: () => [{ key: 'utama', state: 'disconnected', connected: false, phoneNumber: null }],
+            get: () => ({ socket: null }),
+        };
+        const result = await diagnose({
+            manager,
+            probe: async () => snapshot(),
+            adapters: async () => ({ ok: true, items: [] }),
+            prekeys: async () => { throw new Error('must not run'); },
+            dir,
+            log: capture(),
+        });
+
+        assert.equal(result.checks.kunciSekaliPakai.status, 'gagal');
+        assert.match(result.checks.kunciSekaliPakai.kode ?? '', /belum tersambung/);
+    });
+});
+
+test('the headline says in plain words whether the bot is safe, and never mentions keys or codes', () => {
+    const ok = { status: 'ok', detail: 'x' };
+    const bad = { status: 'gagal', detail: 'x', kode: 'E' };
+    const healthy = { jaringan: ok, jam: ok, log: ok, disk: ok, kunciAi: ok, kunciSekaliPakai: ok, antrean: ok };
+
+    const safe = headlineOf(healthy, true);
+    assert.equal(safe.aman, true);
+    assert.match(safe.judul, /Sudah aman/);
+    assert.deepEqual(safe.langkah, []);
+
+    const notConnected = headlineOf(healthy, false);
+    assert.equal(notConnected.aman, false);
+    assert.match(notConnected.langkah[0], /scan QR/);
+
+    const keyFailed = headlineOf({ ...healthy, kunciSekaliPakai: bad }, true);
+    assert.equal(keyFailed.aman, true);
+    assert.equal(keyFailed.catatan.length, 1);
+
+    const aiFailed = headlineOf({ ...healthy, kunciAi: bad, jaringan: bad }, true);
+    assert.equal(aiFailed.aman, false);
+    assert.equal(aiFailed.langkah.length, 2);
+    for (const text of [...safe.langkah, ...aiFailed.langkah, ...keyFailed.catatan]) assert.doesNotMatch(text, /\b[A-Z]{4,}\b|sekali pakai|socket/);
 });

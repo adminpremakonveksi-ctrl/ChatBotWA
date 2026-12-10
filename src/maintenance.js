@@ -137,7 +137,7 @@ const describe = (row) => {
 };
 
 export function buildRecap(since) {
-    const rows = listConversations(since).filter((row) => row.handover_reason !== 'CS membalas' || row.cs_needed);
+    const rows = listConversations(since).filter((row) => row.stored && (row.handover_reason !== 'CS membalas' || row.cs_needed));
 
     if (!rows.length) return null;
 

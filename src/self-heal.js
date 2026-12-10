@@ -8,6 +8,7 @@ import { healed } from './heal-log.js';
 import { logger } from './logger.js';
 import { eventLoopLag, lastNetwork, lastNetworkText, networkStatus } from './net-probe.js';
 import { ensurePreKeys } from './prekeys.js';
+import { recentLibraryRejections, resetLibraryRejections } from './library-rejection.js';
 
 export const TICK_MS = 30000;
 export const HEALTH_MS = 5 * 60000;
@@ -17,13 +18,14 @@ export const STEP_GAP_MS = 2 * 60000;
 export const MAX_STEPS_HOUR = 6;
 export const STEP3_LIMIT = 3;
 export const STEP3_WINDOW_MS = 2 * 3600000;
-export const WARN_REPEAT_MS = 6 * 3600000;
+export const WARNED_RETRY_MS = 10 * 60000;
 export const LIVENESS_MS = 20000;
 export const QUEUE_WAIT_MS = 30000;
 export const STUCK_QUEUE_MS = 10 * 60000;
 export const LAG_WARN_MS = 5000;
 export const UPDATE_PAUSE_MS = 10 * 60000;
 export const MIN_PENDING_CUSTOMER_DECRYPTS = 2;
+export const MIN_REFUSED_RETRIES = 3;
 
 const healLog = logger.child({ part: 'pemulihan' });
 
@@ -45,6 +47,7 @@ const state = {
 };
 
 export function resetSelfHeal() {
+    resetLibraryRejections();
     state.ladders.clear();
     state.steps = [];
     state.waitingInternet = null;
@@ -134,6 +137,10 @@ const triggerOf = (session, at) => {
     if (!health.connected) return null;
     if (Number(health.pendingCustomers ?? 0) >= MIN_PENDING_CUSTOMER_DECRYPTS) {
         return { kind: 'dekrip', text: `${health.pendingCustomers} pesan pelanggan gagal dibuka` };
+    }
+    const refused = recentLibraryRejections(at);
+    if (refused >= MIN_REFUSED_RETRIES) {
+        return { kind: 'bad-request', text: `WhatsApp menolak permintaan kirim ulang pesan ${refused} kali dalam 10 menit` };
     }
     const openedAt = health.connectedAt ?? health.startedAt ?? null;
     const lastFrame = Math.max(health.lastNodeAt ?? 0, openedAt ?? 0) || null;
@@ -227,13 +234,8 @@ async function stepForSession(session, at, log) {
     const ladder = ladderOf(health.key ?? session.key);
     const trigger = triggerOf(session, at);
 
-    if (ladder.warnedAt && at - ladder.warnedAt >= WARN_REPEAT_MS) {
-        ladder.warnedAt = null;
-        ladder.step = 0;
-        ladder.step3 = [];
-    }
-
     if (!trigger) {
+        ladder.warnedAt = null;
         if (ladder.step > 0) {
             healed(`Sambungan WhatsApp pulih setelah ${ladder.step} langkah pemulihan`, 'otomatis');
             (session.log ?? log).info({ langkah: ladder.step }, 'sambungan WhatsApp pulih setelah langkah pemulihan');
@@ -245,8 +247,8 @@ async function stepForSession(session, at, log) {
         return null;
     }
 
-    if (ladder.warnedAt) return null;
-    if (ladder.lastStepAt !== null && at - ladder.lastStepAt < STEP_GAP_MS) return null;
+    const gap = ladder.warnedAt ? WARNED_RETRY_MS : STEP_GAP_MS;
+    if (ladder.lastStepAt !== null && at - ladder.lastStepAt < gap) return null;
 
     state.steps = state.steps.filter((stamp) => at - stamp < 3600000);
     if (state.steps.length >= MAX_STEPS_HOUR) {
@@ -258,14 +260,15 @@ async function stepForSession(session, at, log) {
         return null;
     }
 
-    if (ladder.step === 3 && ladder.step3.length >= STEP3_LIMIT) {
+    if (!ladder.warnedAt && ladder.step === 3 && ladder.step3.length >= STEP3_LIMIT) {
         ladder.warnedAt = at;
         warnStuck(session, at, log, trigger, ladder);
 
         return { step: 4, warned: true };
     }
 
-    const number = ladder.step >= 3 ? 3 : ladder.step + 1;
+    const firstStep = trigger.kind === 'bad-request' ? 1 : 0;
+    const number = ladder.step >= 3 ? 3 : Math.max(ladder.step, firstStep) + 1;
     ladder.lastStepAt = at;
     state.steps.push(at);
     if (number === 3) ladder.step3 = [...ladder.step3, at].filter((stamp) => at - stamp < STEP3_WINDOW_MS);

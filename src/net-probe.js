@@ -14,7 +14,7 @@ export const STEP_TIMEOUT_MS = 5000;
 export const CLOCK_SKEW_SECONDS = 60;
 export const NO_FRAME_MS = 3 * 60000;
 export const NO_CUSTOMER_MS = 60 * 60000;
-export const ADAPTER_TIMEOUT_MS = 10000;
+export const ADAPTER_TIMEOUT_MS = 30000;
 
 const DNS_TARGETS = ['web.whatsapp.com', 'g.whatsapp.net', 'ollama.com'];
 const TCP_TARGET = { host: 'g.whatsapp.net', port: 443 };
@@ -409,6 +409,14 @@ const normaliseAdapter = (raw) => {
     };
 };
 
+const adapterFailure = (error, stderr, timeoutMs) => {
+    if (error.killed || error.signal) return `PowerShell tidak selesai dalam ${Math.round(timeoutMs / 1000)} detik dan dihentikan`;
+    const reason = String(error.code ?? 'gagal');
+    const detail = String(stderr ?? '').replace(/\s+/g, ' ').trim().slice(0, 120);
+
+    return detail ? `${reason}: ${detail}` : reason;
+};
+
 export const readAdapters = ({ exec = execFile, platform = process.platform, timeoutMs = ADAPTER_TIMEOUT_MS } = {}) => new Promise((resolve) => {
     if (platform !== 'win32') {
         resolve({ ok: false, code: 'bukan Windows', items: [] });
@@ -416,9 +424,9 @@ export const readAdapters = ({ exec = execFile, platform = process.platform, tim
         return;
     }
 
-    exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ADAPTER_SCRIPT], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout) => {
+    exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ADAPTER_SCRIPT], { timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
         if (error) {
-            resolve({ ok: false, code: String(error.code ?? error.message ?? 'gagal').slice(0, 60), items: [] });
+            resolve({ ok: false, code: adapterFailure(error, stderr, timeoutMs), items: [] });
 
             return;
         }

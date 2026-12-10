@@ -350,6 +350,7 @@ function Invoke-Install {
     Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
         -Principal $principal -Settings $settings -Force | Out-Null
     Write-Ok "task terdaftar: $TaskName"
+    Set-NeverSleep
 
     Start-ScheduledTask -TaskName $TaskName
     if (Wait-Health -Seconds 40) {
@@ -476,6 +477,23 @@ function Invoke-Uninstall {
     }
 }
 
+function Set-NeverSleep {
+    $changes = @(
+        @('standby-timeout-ac', 0), @('standby-timeout-dc', 0),
+        @('hibernate-timeout-ac', 0), @('hibernate-timeout-dc', 0)
+    )
+    $failed = @()
+    foreach ($change in $changes) {
+        & powercfg.exe /change $change[0] $change[1] 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { $failed += $change[0] }
+    }
+    if ($failed.Count) {
+        Write-Warn "pengaturan tidur komputer tidak bisa diubah ($($failed -join ', ')). Atur manual: Pengaturan Windows > Daya > Layar dan tidur > Tidur: Tidak pernah."
+    } else {
+        Write-Ok 'komputer diatur tidak tidur sendiri supaya bot tetap hidup'
+    }
+}
+
 function Invoke-Service {
     Update-PathFromRegistry
     $node = Get-Node
@@ -583,14 +601,44 @@ function Set-InstalledVersion {
     if ($Sha) { Set-Content -Path $versionFile -Value $Sha -Encoding ascii }
 }
 
+function Read-LatestSha {
+    param($Src, [string]$Kind)
+    $headers = @{ 'User-Agent' = 'ChatBot-Prema-Updater' }
+    $base = "https://github.com/$($Src.Owner)/$($Src.Repo)"
+    if ($Kind -eq 'api') {
+        return (Invoke-RestMethod -Uri "https://api.github.com/repos/$($Src.Owner)/$($Src.Repo)/commits/$($Src.Branch)" -Headers $headers -TimeoutSec 20).sha
+    }
+    if ($Kind -eq 'atom') {
+        $text = [string](Invoke-WebRequest -Uri "$base/commits/$($Src.Branch).atom" -Headers $headers -UseBasicParsing -TimeoutSec 20).Content
+        if ($text -match 'Grit::Commit/([0-9a-f]{40})') { return $Matches[1] }
+        return $null
+    }
+    $text = [string](Invoke-WebRequest -Uri "$base.git/info/refs?service=git-upload-pack" -Headers $headers -UseBasicParsing -TimeoutSec 20).Content
+    if ($text -match ('([0-9a-f]{40}) refs/heads/' + [regex]::Escape($Src.Branch) + '(?=[\0\s]|$)')) { return $Matches[1] }
+    return $null
+}
+
 function Get-LatestVersion {
     try {
         $src = Get-RepoSource
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-        $sha = (Invoke-RestMethod -Uri "https://api.github.com/repos/$($src.Owner)/$($src.Repo)/commits/$($src.Branch)" -Headers @{ 'User-Agent' = 'ChatBot-Prema-Updater' } -TimeoutSec 20).sha
-        if ($sha) { return @{ Src = $src; Sha = $sha } }
     } catch {
         Write-Info "($($_.Exception.Message))"
+        return $null
+    }
+    $apiMessage = $null
+    foreach ($kind in 'api', 'atom', 'refs') {
+        try {
+            $sha = Read-LatestSha -Src $src -Kind $kind
+            if ($sha) {
+                if ($kind -ne 'api') { Write-Info "jalur cadangan dipakai (API GitHub menolak: $apiMessage)" }
+                return @{ Src = $src; Sha = $sha }
+            }
+            if ($kind -eq 'api') { $apiMessage = 'tidak memberi nomor versi' }
+        } catch {
+            if ($kind -eq 'api') { $apiMessage = $_.Exception.Message }
+            Write-Info "($($_.Exception.Message))"
+        }
     }
     return $null
 }

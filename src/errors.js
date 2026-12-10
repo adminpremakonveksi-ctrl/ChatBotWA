@@ -275,6 +275,12 @@ export const GUIDE = [
         meaning: 'Satu langkah pemulihan pesan tertunda dan dicoba lagi otomatis.',
         todo: TIDAK },
 
+    { match: /WhatsApp menolak permintaan kirim ulang pesan masuk/i, level: 'info',
+        meaning: 'WhatsApp menolak satu permintaan kirim ulang pesan yang gagal dibuka. Bot tidak mati dan pelanggan tetap dibalas. Kalau terulang tiga kali dalam 10 menit, bot menyegarkan sambungannya sendiri.',
+        todo: TIDAK },
+    { match: /ada galat yang tidak tertangkap, bot tetap berjalan/i, level: 'cek',
+        meaning: 'Terjadi kesalahan tak terduga, tetapi bot tetap berjalan dan tidak perlu dinyalakan ulang.',
+        todo: `1) Tidak perlu berbuat apa-apa kalau bot tetap membalas. 2) Kalau baris ini muncul berulang, ${KIRIM}` },
     { match: /error tak tertangani/i, level: 'cek',
         meaning: 'Terjadi kesalahan tak terduga di dalam bot. Bot menyalakan ulang dirinya sendiri supaya tidak setengah rusak.',
         todo: `1) Tunggu satu menit; bot menyala sendiri. 2) Kalau status di dashboard belum hijau setelah 2 menit, ${MULAI}. 3) ${KIRIM}` },

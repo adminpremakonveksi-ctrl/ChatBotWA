@@ -5,7 +5,7 @@ import { currentKey, keyStatus } from './ai-keys.js';
 import { config, root } from './config.js';
 import { all } from './db.js';
 import { logger } from './logger.js';
-import { readAdapters, networkStatus, probeNetwork } from './net-probe.js';
+import { ADAPTER_TIMEOUT_MS, readAdapters, networkStatus, probeNetwork } from './net-probe.js';
 import { ensurePreKeys } from './prekeys.js';
 import { updateStatus } from './update-check.js';
 import { pendingDeliveries } from './delivery.js';
@@ -88,8 +88,10 @@ export async function diagnose({
     log = logger,
     dir = config.logsDir,
     limitMs = CHECK_LIMIT_MS,
+    adapterLimitMs = limitMs === CHECK_LIMIT_MS ? ADAPTER_TIMEOUT_MS + 5000 : limitMs,
 } = {}) {
     const session = manager?.list?.()[0] ?? null;
+    const liveSocket = session?.key && manager?.get ? manager.get(session.key)?.socket ?? null : session?.socket ?? null;
     const checks = {};
 
     const probeResult = await withLimit(() => probe({ log }), limitMs);
@@ -109,10 +111,10 @@ export async function diagnose({
             snapshot?.skewSeconds === null || snapshot?.skewSeconds === undefined ? 'selisih jam belum bisa dibandingkan' : `selisih ${snapshot.skewSeconds} detik`);
     }
 
-    const adapterResult = await withLimit(() => adapters(), limitMs);
+    const adapterResult = await withLimit(() => adapters(), adapterLimitMs);
 
     if (adapterResult.timeout) {
-        checks.adaptor = verdict(false, timeoutText('pembacaan adaptor jaringan', limitMs), 'belum selesai');
+        checks.adaptor = verdict(false, timeoutText('pembacaan adaptor jaringan', adapterLimitMs), 'belum selesai');
     } else if (adapterResult.error) {
         checks.adaptor = verdict(false, 'adaptor jaringan tidak terbaca', adapterResult.error.code ?? adapterResult.error.message);
     } else {
@@ -137,7 +139,7 @@ export async function diagnose({
     checks.kunciAi = verdict(Boolean(currentKey()) && key.state !== 'habis' && key.state !== 'ditolak',
         currentKey() ? `kunci terpasang, keadaan ${key.state}` : 'kunci AI belum diisi', key.status ?? null);
 
-    const prekeyResult = await withLimit(() => (session?.socket ? prekeys({ socket: session.socket, log }) : { ok: false, skipped: 'belum tersambung' }), limitMs);
+    const prekeyResult = await withLimit(() => (liveSocket ? prekeys({ socket: liveSocket, log }) : { ok: false, skipped: 'belum tersambung' }), limitMs);
 
     if (prekeyResult.timeout) {
         checks.kunciSekaliPakai = verdict(false, timeoutText('pemeriksaan kunci sekali pakai', limitMs), 'belum selesai');
@@ -184,6 +186,7 @@ export async function diagnose({
         at: at.toISOString(),
         checks,
         summary: summaryOf(checks),
+        headline: headlineOf(checks, session?.state === 'connected'),
         sambungan: session ? { keadaan: session.state, nomor: session.phoneNumber ?? null } : null,
         jaringan: { kesimpulan: network.kesimpulan },
     };
@@ -209,4 +212,28 @@ export function summaryOf(checks) {
         kalimat: item.status === 'ok' ? `${PLAIN[name] ?? name}: baik` : `${PLAIN[name] ?? name}: perlu dicek — ${item.detail}`,
         kode: item.kode ?? null,
     }));
+}
+
+const BLOCKERS = [
+    ['sambungan', 'Nomor WhatsApp belum tersambung ke bot. Buka halaman Ringkasan, lalu scan QR dari HP (Perangkat Tertaut, Tautkan Perangkat).'],
+    ['jaringan', 'Internet di komputer ini bermasalah atau WhatsApp tidak terjangkau. Cek kabel atau Wi-Fi, lalu coba lagi.'],
+    ['kunciAi', 'Kunci AI bermasalah, jadi bot belum bisa menjawab. Buka Atur AI dan periksa kunci serta saldonya.'],
+    ['antrean', 'Antrean pesan tidak terbaca. Nyalakan ulang bot dari Pengaturan, lalu coba lagi.'],
+];
+
+const NOTES = [
+    ['jam', 'Jam komputer tidak cocok. Betulkan jam dan tanggal komputer.'],
+    ['disk', 'Ruang disk hampir habis. Kosongkan sebagian ruang di komputer.'],
+    ['log', 'Berkas catatan tidak terbaca. Kabari developer.'],
+    ['kunciSekaliPakai', 'Pemeriksaan kunci WhatsApp belum berhasil. Kabari developer bila pelanggan tidak mendapat balasan.'],
+];
+
+export function headlineOf(checks, connected) {
+    const failed = (name) => (name === 'sambungan' ? !connected : checks[name]?.status !== 'ok');
+    const blockers = BLOCKERS.filter(([name]) => failed(name)).map(([, text]) => text);
+    const notes = NOTES.filter(([name]) => checks[name] && checks[name].status !== 'ok').map(([, text]) => text);
+
+    return blockers.length
+        ? { aman: false, judul: 'Belum aman. Bot belum bisa membalas pelanggan.', langkah: blockers, catatan: notes }
+        : { aman: true, judul: 'Sudah aman. Bot tersambung dan bisa membalas pelanggan.', langkah: [], catatan: notes };
 }

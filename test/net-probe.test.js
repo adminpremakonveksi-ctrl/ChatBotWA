@@ -529,3 +529,19 @@ test('no probe line carries a key, a token or customer text', async () => {
     assert.doesNotMatch(text, /halo kak/);
     assert.doesNotMatch(text, /apiKey|api_key|OLLAMA_API_KEY/);
 });
+
+test('a PowerShell adapter read that is killed by the timeout says so instead of a clipped command line', async () => {
+    const killed = await readAdapters({
+        exec: (command, args, options, callback) => callback(Object.assign(new Error('Command failed: powershell.exe -NoProfile -NonInteractive -Command long'), { killed: true, signal: 'SIGTERM', code: null }), '', ''),
+        platform: 'win32',
+        timeoutMs: 30000,
+    });
+    assert.equal(killed.ok, false);
+    assert.match(killed.code, /tidak selesai dalam 30 detik/);
+
+    const failed = await readAdapters({
+        exec: (command, args, options, callback) => callback(Object.assign(new Error('Command failed'), { code: 1 }), '', 'Get-NetAdapter : tidak dikenali\n  baris dua'),
+        platform: 'win32',
+    });
+    assert.equal(failed.code, '1: Get-NetAdapter : tidak dikenali baris dua');
+});

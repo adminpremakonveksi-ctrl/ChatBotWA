@@ -6,6 +6,7 @@ import test from 'node:test';
 import { config } from '../src/config.js';
 import { all, getSetting, run, setSetting } from '../src/db.js';
 import { listHealed } from '../src/heal-log.js';
+import { handleLibraryRejection, resetLibraryRejections } from '../src/library-rejection.js';
 import {
     HEALTH_MS,
     MAX_STEPS_HOUR,
@@ -13,7 +14,7 @@ import {
     STEP3_LIMIT,
     STEP3_WINDOW_MS,
     STEP_GAP_MS,
-    WARN_REPEAT_MS,
+    WARNED_RETRY_MS,
     healthTick,
     resetSelfHeal,
     selfHealState,
@@ -222,7 +223,7 @@ test('internet down means waiting, and coming back records the length of the out
     }
 });
 
-test('three socket refreshes in two hours write one warning with the evidence and one owner message, then stop', async () => {
+test('three socket refreshes in two hours write one warning with the evidence and one owner message, then keep trying every ten minutes', async () => {
     reset();
     const savedTo = [...config.recap.to];
     const savedAlerts = config.recap.alerts;
@@ -259,10 +260,14 @@ test('three socket refreshes in two hours write one warning with the evidence an
         assert.match(pending.text, /2\.3000\.1043857760/);
         assert.match(pending.text, /Jangan lepas perangkat atau scan ulang/);
 
-        const silent = await selfHealTick({ sessions: [session], at: at[4] + 10 * MINUTE, log: session.log });
-        assert.deepEqual(silent.steps, [], 'nothing new until the six hour cooldown');
+        const waiting = await selfHealTick({ sessions: [session], at: at[4] + 2 * STEP_GAP_MS, log: session.log });
+        assert.deepEqual(waiting.steps, [], 'after the warning the ladder waits ten minutes between attempts');
         assert.equal(session.refreshes.length, STEP3_LIMIT);
-        assert.ok(STEP3_LIMIT < WARN_REPEAT_MS);
+
+        const retry = await selfHealTick({ sessions: [session], at: at[4] + STEP_GAP_MS + WARNED_RETRY_MS, log: session.log });
+        assert.equal(retry.steps[0].step, 3, 'the bot keeps trying to heal after warning the owner');
+        assert.equal(session.refreshes.length, STEP3_LIMIT + 1);
+        assert.equal(session.log.entries.filter((entry) => entry[0] === 'error').length, 1, 'the owner is warned only once');
         assert.ok(STEP3_WINDOW_MS <= 2 * 3600000);
     } finally {
         config.recap.to = savedTo;
@@ -352,4 +357,44 @@ test('the five minute health check resends a stuck outgoing queue and records it
     } finally {
         config.bot.forceMode = force;
     }
+});
+
+test('three refused retry requests start the ladder at the pre-key step and end in a socket refresh', async () => {
+    reset();
+    const force = config.bot.forceMode;
+    config.bot.forceMode = 'never';
+    try {
+        const { session, state } = fixture('bad-request', BASE, { lastNodeAt: BASE, lastMessageNodeAt: BASE });
+        state.lastNodeAt = BASE + 5 * MINUTE;
+        state.lastMessageNodeAt = BASE + 5 * MINUTE;
+        const at = BASE + 5 * MINUTE;
+        const refused = Object.assign(new Error('bad-request'), {
+            stack: 'Error: bad-request\n    at x (file:///C:/bot/node_modules/baileys/lib/Socket/messages-recv.js:1:1)\n    at async sendRetryRequest (file:///C:/bot/node_modules/baileys/lib/Socket/messages-recv.js:100:27)',
+        });
+        for (let n = 0; n < 3; n += 1) handleLibraryRejection(refused, capture(), at - n * 1000);
+
+        const second = await selfHealTick({ sessions: [session], at, log: session.log });
+        assert.equal(second.steps[0].step, 2);
+
+        const third = await selfHealTick({ sessions: [session], at: at + STEP_GAP_MS, log: session.log });
+        assert.equal(third.steps[0].step, 3);
+        assert.equal(session.refreshes.length, 1);
+    } finally {
+        config.bot.forceMode = force;
+        resetLibraryRejections();
+    }
+});
+
+test('fewer than three refused retry requests do not start the ladder', async () => {
+    reset();
+    const { session } = fixture('bad-request-dua', BASE, { lastNodeAt: BASE + 5 * MINUTE, lastMessageNodeAt: BASE + 5 * MINUTE });
+    const refused = Object.assign(new Error('bad-request'), {
+        stack: 'Error: bad-request\n    at x (node_modules/baileys/lib/a.js:1:1)\n    at async sendRetryRequest (node_modules/baileys/lib/b.js:1:1)',
+    });
+    handleLibraryRejection(refused, capture(), BASE + 5 * MINUTE);
+    handleLibraryRejection(refused, capture(), BASE + 5 * MINUTE);
+
+    const result = await selfHealTick({ sessions: [session], at: BASE + 5 * MINUTE, log: session.log });
+    assert.deepEqual(result.steps, []);
+    resetLibraryRejections();
 });

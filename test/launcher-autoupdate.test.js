@@ -340,3 +340,81 @@ test('Invoke-AutoUpdate installs, rolls back, skips and locks as decided, in a t
         fs.rmSync(dir, { recursive: true, force: true });
     }
 });
+
+
+const latestScenarios = String.raw`
+$ErrorActionPreference = 'Stop'
+. '${quote(launcherPath)}' -DefineOnly
+
+$sha = ('c' * 40)
+$script:calls = @()
+$script:apiFails = $true
+$script:atomFails = $false
+$script:infos = @()
+
+function Get-RepoSource { return @{ Owner = 'pemilik'; Repo = 'ChatBotWA'; Branch = 'main' } }
+function Write-Info { param([string]$Text) $script:infos += $Text }
+function Invoke-RestMethod {
+    param($Uri, $Headers, $TimeoutSec)
+    $script:calls += $Uri
+    if ($script:apiFails) { throw 'The remote server returned an error: (403) Forbidden.' }
+    return [pscustomobject]@{ sha = $sha }
+}
+function Invoke-WebRequest {
+    param($Uri, $Headers, [switch]$UseBasicParsing, $TimeoutSec)
+    $script:calls += $Uri
+    if ($Uri -like '*.atom') {
+        if ($script:atomFails) { throw 'atom down' }
+        return [pscustomobject]@{ Content = "<feed><entry><id>tag:github.com,2008:Grit::Commit/$sha</id></entry></feed>" }
+    }
+    $nul = [char]0
+    return [pscustomobject]@{ Content = ("001e# service=git-upload-pack" + [char]10 + ('e' * 40) + " HEAD" + $nul + "caps" + [char]10 + ('a' * 40) + " refs/heads/dev" + [char]10 + $sha + " refs/heads/main" + [char]10) }
+}
+
+$latest = Get-LatestVersion
+if (-not $latest -or $latest.Sha -ne $sha) { throw 'atom: the atom feed gives the latest sha' }
+if ($script:calls.Count -ne 2 -or $script:calls[1] -ne 'https://github.com/pemilik/ChatBotWA/commits/main.atom') { throw 'atom: api then atom' }
+if (-not ($script:infos -match 'jalur cadangan dipakai \(API GitHub menolak: .*403')) { throw 'atom: the fallback is announced with the refusal' }
+
+$script:calls = @(); $script:infos = @(); $script:atomFails = $true
+$latest = Get-LatestVersion
+if (-not $latest -or $latest.Sha -ne $sha) { throw 'refs: the refs listing gives the branch sha' }
+if ($script:calls.Count -ne 3) { throw 'refs: api, atom, refs in that order' }
+
+$script:calls = @(); $script:apiFails = $false
+$latest = Get-LatestVersion
+if ($latest.Sha -ne $sha -or $script:calls.Count -ne 1) { throw 'api: a working API needs no fallback' }
+
+function Read-LatestSha { throw 'nothing works' }
+if ($null -ne (Get-LatestVersion)) { throw 'all failed: no version is returned' }
+
+Write-Output 'Latest version scenarios OK'
+`;
+
+test('Get-LatestVersion falls back from the API to the atom feed and the refs listing, and reports only when all fail', { skip: process.platform !== 'win32' }, () => {
+    const launcher = fs.readFileSync(launcherPath, 'utf8');
+    assert.match(launcher, /jalur cadangan dipakai \(API GitHub menolak: /);
+    assert.match(launcher, /commits\/\$\(\$Src\.Branch\)\.atom/);
+    assert.match(launcher, /info\/refs\?service=git-upload-pack/);
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'launcher-latest-'));
+    const file = path.join(dir, 'scenarios.ps1');
+    fs.writeFileSync(file, latestScenarios, 'utf8');
+    try {
+        const result = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', file], { encoding: 'utf8', timeout: 120000, windowsHide: true });
+        assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+        assert.match(result.stdout, /Latest version scenarios OK/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('the installer turns off sleep and hibernation so an idle PC keeps the bot alive', () => {
+    const script = fs.readFileSync(fileURLToPath(new URL('../scripts/launcher.ps1', import.meta.url)), 'utf8');
+
+    assert.match(script, /function Set-NeverSleep/);
+    for (const setting of ['standby-timeout-ac', 'standby-timeout-dc', 'hibernate-timeout-ac', 'hibernate-timeout-dc']) {
+        assert.ok(script.includes(`'${setting}'`), setting);
+    }
+    assert.ok(script.indexOf('    Set-NeverSleep') > script.indexOf('task terdaftar'));
+});

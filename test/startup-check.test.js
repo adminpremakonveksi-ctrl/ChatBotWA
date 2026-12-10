@@ -91,6 +91,64 @@ test('a newer commit on GitHub says "not the latest bot", once per new version',
     logger.level = level;
 });
 
+const SHA = 'c'.repeat(40);
+const atomFeed = `<feed><entry><id>tag:github.com,2008:Grit::Commit/${SHA}</id></entry><entry><id>tag:github.com,2008:Grit::Commit/${'d'.repeat(40)}</id></entry></feed>`;
+const refsBody = `001e# service=git-upload-pack\n0000${'e'.repeat(40)} HEAD\0multi_ack\n${'a'.repeat(40)} refs/heads/dev\n${SHA} refs/heads/main\n`;
+const answer = (status, body = '') => ({ ok: status >= 200 && status < 300, status, json: async () => JSON.parse(body), text: async () => body });
+const routed = (routes, calls) => async (url) => {
+    calls.push(url);
+    const route = Object.entries(routes).find(([part]) => url.includes(part));
+    if (!route) throw new Error('fetch failed');
+    if (route[1] instanceof Error) throw route[1];
+
+    return route[1];
+};
+
+test('GitHub API refusing with 403 falls back to the atom feed, then to the refs listing', async () => {
+    const dir = install('aaaaaaa1111');
+    const level = logger.level;
+    logger.level = 'silent';
+    let clock = 10 * 60 * 60 * 1000;
+    const now = () => clock;
+
+    let calls = [];
+    let r = await checkUpdate({ dir, now, fetchImpl: routed({ 'api.github.com': answer(403), '.atom': answer(200, atomFeed) }, calls) });
+    assert.equal(r.available, true);
+    assert.equal(r.source, 'atom');
+    assert.equal(r.latestSha, SHA);
+    assert.equal(r.error, null);
+    assert.equal(calls[1], 'https://github.com/pemilik/ChatBotWA/commits/main.atom');
+
+    calls = [];
+    clock += 10 * 60 * 1000;
+    r = await checkUpdate({ dir, now, fetchImpl: routed({ 'api.github.com': answer(200, JSON.stringify({ sha: SHA })), '.atom': answer(200, atomFeed) }, calls) });
+    assert.equal(calls.some((url) => url.includes('api.github.com')), false, 'no API call in the 30 minutes after a 403');
+    assert.equal(r.source, 'atom');
+
+    calls = [];
+    r = await checkUpdate({ dir, now, fetchImpl: routed({ '.atom': new Error('boom'), 'info/refs': answer(200, refsBody) }, calls) });
+    assert.equal(r.source, 'refs');
+    assert.equal(r.latestSha, SHA);
+    assert.match(calls.at(-1), /\.git\/info\/refs\?service=git-upload-pack$/);
+
+    clock += 31 * 60 * 1000;
+    calls = [];
+    r = await checkUpdate({ dir, now, fetchImpl: routed({ 'api.github.com': answer(200, JSON.stringify({ sha: SHA })) }, calls) });
+    assert.equal(r.source, 'api', 'the API is tried again after 30 minutes');
+    assert.equal(calls.length, 1);
+
+    clock += 10 * 60 * 1000;
+    r = await checkUpdate({ dir, now, fetchImpl: routed({ 'api.github.com': answer(429), '.atom': answer(500), 'info/refs': answer(404) }, []) });
+    assert.equal(r.source, 'api', 'a failed check keeps the last known source');
+    assert.match(r.error, /429/);
+
+    clock += 31 * 60 * 1000;
+    await assert.doesNotReject(checkUpdate({ dir, now, fetchImpl: async () => { throw new Error('fetch failed'); } }));
+    r = await checkUpdate({ dir, now, fetchImpl: async () => { throw new Error('fetch failed'); } });
+    assert.equal(r.error, 'fetch failed');
+    logger.level = level;
+});
+
 test('the developer PC (git checkout) and an install without versi.txt are not checked', async () => {
     const dir = install('aaaaaaa');
     fs.mkdirSync(path.join(dir, '.git'));
