@@ -43,7 +43,7 @@ setErrorSink(saveError);
 export function errorSummary(hours = 24) {
     const since = `-${Math.min(24 * 14, Math.max(1, Number(hours) || 24))} hours`;
     const rows = all(
-        `SELECT at, last_at, message, meaning, todo, guide_level, known, code, count FROM error_log WHERE last_at >= datetime('now', ?) ORDER BY id DESC`,
+        `SELECT at, last_at, message, meaning, todo, guide_level, known, code, count FROM error_log WHERE last_at >= datetime('now', ?) AND guide_level != 'info' ORDER BY id DESC`,
         [since],
     );
 

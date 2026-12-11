@@ -215,6 +215,16 @@ test('late offline messages are recorded once for CS and keep an existing CS tak
     assert.equal(store.loadConversation(KEY, JID).handover_reason, 'CS membalas');
 });
 
+test('a late message from outside the bot hours is recorded for the Percakapan list once, with no hand-over and no reply', (t) => {
+    setup(t);
+    const bot = new Bot();
+    bot.onRecordedIncoming(KEY, { jid: JID, id: 'siang', text: 'Tanya jam sembilan pagi' });
+    bot.onRecordedIncoming(KEY, { jid: JID, id: 'siang', text: 'Tanya jam sembilan pagi' });
+    assert.equal(get("SELECT COUNT(*) AS n FROM message_log WHERE direction = 'in' AND intent = 'tercatat_di_luar_jam'").n, 1);
+    assert.notEqual(store.loadConversation(KEY, JID).step, 'handed_over');
+    assert.equal(incomingRows(KEY).length, 0);
+});
+
 test('a stuck network promise hits its deadline and a late rejection is safely consumed', async (t) => {
     t.mock.timers.enable({ apis: ['setTimeout'] });
     let fail;

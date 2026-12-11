@@ -177,3 +177,12 @@ test('the pop-up shows the guide before the raw text, with a copy that carries b
     assert.match(page, /Detail untuk developer/);
     assert.match(page, /errQueue\.push\(\{ g, raw, full:/, 'the copied text starts with the guide');
 });
+
+test('the raw WhatsApp "received error in ack" line has its own plain-words note instead of the unknown-error card', async () => {
+    const { guideOf } = await import('../src/errors.js');
+    const guide = guideOf('received error in ack');
+
+    assert.equal(guide.level, 'info');
+    assert.match(guide.title, /salinan pesan lama untuk HP toko/);
+    assert.doesNotMatch(`${guide.meaning} ${guide.todo}`, /\b(HTTP|API|kuota|token|ack)\b|\b400\b/i);
+});

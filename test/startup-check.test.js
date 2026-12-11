@@ -40,10 +40,13 @@ test('client PC errors get a plain meaning above the raw text, which stays as lo
     assert.equal(meaningOf('gagal', { stack: 'at decryptMessage (x.js:1)' }), null);
 
     const before = latestErrorId();
-    recordError({ message: 'error in validating connection', detail: { err: 'Connection Closed' } });
+    recordError({ message: 'fetch failed' });
     const [entry] = errorsSince(before);
-    assert.equal(entry.message, 'error in validating connection', 'raw message untouched');
-    assert.match(entry.meaning, /menyambung ulang sendiri/);
+    assert.equal(entry.message, 'fetch failed', 'raw message untouched');
+    assert.match(entry.meaning, /tidak tersambung ke internet/);
+
+    recordError({ message: 'error in validating connection', detail: { err: 'Connection Closed' } });
+    assert.equal(errorsSince(before).length, 1, 'a note that needs nothing from the owner never reaches the pop-up');
 });
 
 test('the AI time limit: 60 s by default, editable 10-180 s, applied to the calls', () => {

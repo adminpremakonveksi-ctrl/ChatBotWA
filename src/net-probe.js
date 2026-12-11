@@ -505,7 +505,7 @@ export function checkSilence(sessions = [], log = netLog, at = dependencies.now(
             entry.customerWarned = false;
         }
         const customerAt = lastCustomer === null ? null : Date.parse(lastCustomer);
-        const customerSince = Number.isFinite(customerAt) ? Math.max(customerAt, openedAt ?? 0) : null;
+        const customerSince = Number.isFinite(customerAt) ? Math.max(customerAt, health.startedAt ?? openedAt ?? 0) : null;
         const frameSilent = lastFrame !== null && at - lastFrame >= NO_FRAME_MS;
         const customerSilent = isBotActive(new Date(at)) && customerSince !== null && at - customerSince >= NO_CUSTOMER_MS;
 

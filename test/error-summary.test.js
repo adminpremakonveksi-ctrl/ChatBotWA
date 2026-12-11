@@ -59,7 +59,7 @@ test('the summary groups by cause, puts action items first and counts the repeat
     assert.equal(errorSummary(1).groups.length, 2);
 
     recordError({ level: 'peringatan', message: 'Pesan sinkronisasi internal akun WhatsApp spoofed self-only protocolMessage' });
-    assert.deepEqual(errorSummary(24).groups.map((g) => g.level), ['tindak', 'cek', 'info'], 'notes come last');
+    assert.deepEqual(errorSummary(24).groups.map((g) => g.level), ['tindak', 'cek'], 'notes that need nothing from the owner are not listed');
     assert.equal(errorSummary(24).more, 0);
 });
 

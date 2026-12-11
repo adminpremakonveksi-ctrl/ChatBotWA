@@ -678,10 +678,14 @@ export class Session {
             } else if (type !== 'notify') {
                 if (!isRecentCatchUp(message)) {
                     const timestamp = Number(message.messageTimestamp ?? 0) * 1000;
-                    if (timestamp >= Date.now() - 24 * 3600000 && isBotActive(new Date(timestamp))) {
-                        this.bot.onMissedIncoming?.(this.key, { jid, id: message.key.id, text: text || Session.attachmentOf(contentType, content)?.note || '[pesan tertunda]' });
+                    const recent = timestamp >= Date.now() - 24 * 3600000;
+                    const duringBotHours = isBotActive(new Date(timestamp));
+                    if (recent) {
+                        const late = { jid, id: message.key.id, text: text || Session.attachmentOf(contentType, content)?.note || '[pesan tertunda]' };
+                        if (duringBotHours) this.bot.onMissedIncoming?.(this.key, late);
+                        else this.bot.onRecordedIncoming?.(this.key, late);
                     }
-                    this.log.info({ from: jid, type, id: message.key.id, usiaJam: Math.round((Date.now() - timestamp) / 3600000), alasan: timestamp < Date.now() - 24 * 3600000 ? 'lebih dari 24 jam, bukan pesan yang menunggu bot' : 'di luar jam aktif bot, tidak perlu dibalas bot' }, 'pesan lama dari sinkronisasi dilewati');
+                    this.log.info({ from: jid, type, id: message.key.id, usiaJam: Math.round((Date.now() - timestamp) / 3600000), alasan: !recent ? 'lebih dari 24 jam, bukan pesan yang menunggu bot' : duringBotHours ? 'pesan malam yang terlambat, chat diserahkan ke CS' : 'di luar jam aktif bot, dicatat di daftar Percakapan tanpa dibalas' }, 'pesan lama dari sinkronisasi dilewati');
                     continue;
                 }
                 this.log.info({ from: jid, type }, 'pesan tertunda saat menyambung ulang, tetap dibalas');

@@ -363,6 +363,7 @@ test('silence is one warning per episode, carrying the evidence of both the fram
         health.lastNodeAt = BASE;
         health.lastMessageNodeAt = BASE;
         health.connectedAt = BASE - 2 * 3600000;
+        health.startedAt = BASE - 2 * 3600000;
         health.lastCustomerAt = new Date(BASE - NO_CUSTOMER_MS - 60000).toISOString();
         checkSilence([session], log);
         const customer = silenceLines(log).at(-1);
@@ -544,4 +545,34 @@ test('a PowerShell adapter read that is killed by the timeout says so instead of
         platform: 'win32',
     });
     assert.equal(failed.code, '1: Get-NetAdapter : tidak dikenali baris dua');
+});
+
+test('customer silence is measured from the last customer message, so a reconnect every fifty minutes cannot hide it (client, 2026-12-11)', () => {
+    resetNetworkState();
+    const log = capture();
+    const clock = { now: BASE };
+    setProbeDependencies(healthyDependencies(clock));
+    const force = config.bot.forceMode;
+    config.bot.forceMode = 'always';
+    try {
+        const health = {
+            key: 'utama',
+            connected: true,
+            startedAt: BASE - 12 * 3600000,
+            connectedAt: BASE - 5 * 60000,
+            lastNodeAt: BASE,
+            lastMessageNodeAt: BASE,
+            lastCustomerAt: new Date(BASE - 3 * 3600000).toISOString(),
+            nodes: { message: 9, receipt: 4 },
+        };
+        const session = { key: 'utama', healthState: () => health, log };
+
+        checkSilence([session], log);
+        const line = silenceLines(log)[0];
+        assert.ok(line, 'three hours without a customer message is reported although the socket reconnected five minutes ago');
+        assert.equal(line[1].sumberDiam, 'pesan pelanggan');
+        assert.equal(line[1].menitDiam, 180);
+    } finally {
+        config.bot.forceMode = force;
+    }
 });

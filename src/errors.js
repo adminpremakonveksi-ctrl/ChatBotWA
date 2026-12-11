@@ -275,6 +275,11 @@ export const GUIDE = [
         meaning: 'Satu langkah pemulihan pesan tertunda dan dicoba lagi otomatis.',
         todo: TIDAK },
 
+    { match: /^received error in ack$/i, level: 'info',
+        title: 'WhatsApp menolak satu salinan pesan lama untuk HP toko',
+        meaning: 'HP toko meminta salinan sebuah pesan lama, dan WhatsApp menolak salinan yang bot kirim. Biasanya muncul sesaat setelah bot menyala. Balasan ke pelanggan tidak ikut gagal; yang kurang hanya salinan pesan itu di HP toko.',
+        todo: 'Tidak perlu berbuat apa-apa. Kalau ada pelanggan yang bilang belum menerima balasan, kirim baris ini ke developer.',
+        push: false },
     { match: /WhatsApp menolak permintaan kirim ulang pesan masuk/i, level: 'info',
         meaning: 'WhatsApp menolak satu permintaan kirim ulang pesan yang gagal dibuka. Bot tidak mati dan pelanggan tetap dibalas. Kalau terulang tiga kali dalam 10 menit, bot menyegarkan sambungannya sendiri.',
         todo: TIDAK },
@@ -447,6 +452,8 @@ export function codeOf(message, detail = {}) {
 
 export function recordError({ level = 'error', source = 'bot', message, detail = {}, quiet = false }) {
     const text = String(message ?? '').slice(0, 1000);
+    const note = guideOf(text, detail).level === 'info';
+    quiet = quiet || note;
     const entry = { id: quiet ? 0 : ++lastId, time: stamp(), level, source, message: text, meaning: meaningOf(text, detail), guide: guideOf(text, detail), code: codeOf(text, detail), detail: plain(detail) };
 
     if (!quiet) {

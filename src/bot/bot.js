@@ -157,6 +157,11 @@ export class Bot {
         })();
     }
 
+    onRecordedIncoming(sessionKey, { jid, id, text }) {
+        if (this.store.hasReceived?.(sessionKey, jid, id)) return;
+        this.store.logMessage({ sessionKey, jid, direction: 'in', waMessageId: id, text, intent: 'tercatat_di_luar_jam' });
+    }
+
     async #runBatch(sessionKey, transport, jid, input) {
         let batch = input;
         try {
