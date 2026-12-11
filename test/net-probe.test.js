@@ -576,3 +576,27 @@ test('customer silence is measured from the last customer message, so a reconnec
         config.bot.forceMode = force;
     }
 });
+
+test('the silence warning carries the key store summary, numbers only, and survives a summary that throws', () => {
+    resetNetworkState();
+    const log = capture();
+    const clock = { now: BASE };
+    setProbeDependencies(healthyDependencies(clock));
+    const force = config.bot.forceMode;
+    config.bot.forceMode = 'always';
+    try {
+        const health = { key: 'utama', connected: true, startedAt: BASE - 12 * 3600000, connectedAt: BASE - 5 * 60000, lastNodeAt: BASE, lastMessageNodeAt: BASE, lastCustomerAt: new Date(BASE - 3 * 3600000).toISOString(), nodes: {} };
+        const summary = { kunciSekaliPakaiTersimpan: 30, nomorKunciTerkecil: 101, nomorKunciTerbesar: 130, sesiTersimpan: 12 };
+        const session = { key: 'utama', healthState: () => health, log, keySummary: () => summary };
+
+        checkSilence([session], log);
+        assert.deepEqual(silenceLines(log)[0][1].kunci, summary);
+
+        resetNetworkState();
+        const broken = { key: 'utama', healthState: () => health, log, keySummary: () => { throw Object.assign(new Error('x'), { code: 'SQLITE_BUSY' }); } };
+        checkSilence([broken], log);
+        assert.equal(silenceLines(log).at(-1)[1].kunci.tidakTerbaca, 'SQLITE_BUSY');
+    } finally {
+        config.bot.forceMode = force;
+    }
+});

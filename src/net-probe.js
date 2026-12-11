@@ -464,6 +464,14 @@ const silenceOf = (key) => {
     return entry;
 };
 
+const keyEvidence = (session) => {
+    try {
+        return typeof session?.keySummary === 'function' ? session.keySummary() : null;
+    } catch (error) {
+        return { tidakTerbaca: String(error?.code ?? error?.message ?? 'gagal').slice(0, 80) };
+    }
+};
+
 const noteSilence = (session, log, { at, since, health, sources }) => {
     const minutes = Math.max(1, Math.round((at - since) / 60000));
     (session?.log ?? log).warn(
@@ -478,6 +486,7 @@ const noteSilence = (session, log, { at, since, health, sources }) => {
             pesanPelangganTerakhir: health.lastCustomerAt ?? null,
             node: health.nodes ?? null,
             jaringan: lastNetworkText(),
+            kunci: keyEvidence(session),
         },
         `tersambung tetapi tidak ada pesan masuk sejak ${shopClock(since)}`,
     );

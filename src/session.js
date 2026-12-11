@@ -30,6 +30,7 @@ import { loggedText } from './log-text.js';
 import { MIME } from './bot/media.js';
 import { config } from './config.js';
 import { all, db, getSetting, now, run, setSetting } from './db.js';
+import { keyStoreSummary } from './key-summary.js';
 import { logger } from './logger.js';
 import { MessageHealing, deviceOfJid } from './message-healing.js';
 import { incomingRows } from './inbox.js';
@@ -609,6 +610,10 @@ export class Session {
         socket.end(new Error(reason));
 
         return true;
+    }
+
+    keySummary() {
+        return keyStoreSummary(this.id, this.socket?.authState?.creds ?? {});
     }
 
     healthState() {
