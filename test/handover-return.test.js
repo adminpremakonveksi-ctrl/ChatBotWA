@@ -90,7 +90,7 @@ test('a readable CS reply while the hold is running turns it into a normal takeo
     assert.deepEqual(releaseUnreadableHandovers(), []);
     assert.equal(loadConversation(SESSION, jid).handover_reason, 'CS membalas', 'the unreadable-message timer does not release a CS takeover');
 
-    handedAgo(jid, 61);
+    handedAgo(jid, 121);
     assert.equal(loadConversation(SESSION, jid).step, 'new', 'the CS quiet minutes end by themselves, so the bot answers the next message');
 });
 

@@ -84,6 +84,11 @@ aside { background:var(--panel); border-right:1px solid var(--line); padding:18p
 input.f, select.f, textarea.f { padding:8px 11px; border-radius:9px; border:1px solid var(--line); background:var(--panel); min-width:0 }
 input.f:focus, select.f:focus { outline:2px solid color-mix(in srgb, var(--accent) 40%, transparent); outline-offset:1px }
 .chip { padding:5px 11px; border-radius:99px; border:1px solid var(--line); background:var(--panel); cursor:pointer; font-size:12.5px; color:var(--ink-2) }
+.conv-filters { display:grid; grid-template-columns:1fr 1fr; gap:6px }
+.conv-filters .chip { display:flex; align-items:center; justify-content:center; gap:5px; white-space:nowrap; padding:7px 8px }
+.conv-filters .chip b { font-weight:700 }
+.conv-hours { display:flex; align-items:center; gap:8px; font-size:12.5px; color:var(--ink-2) }
+.conv-hours select { flex:1; padding:5px 8px }
 .chip.on { background:var(--ink); color:var(--bg); border-color:var(--ink) }
 table.t { width:100%; border-collapse:collapse }
 table.t th, table.t td { text-align:left; padding:9px 8px; border-bottom:1px solid var(--line-2); vertical-align:top }
@@ -673,13 +678,13 @@ input.f, select.f, textarea.f { border-radius:var(--r-ctl); padding:10px 14px }
           <div class="list">
             <div class="list-head">
               <input class="f" id="convSearch" placeholder="Cari nama, nomor, atau isi chat…">
-              <div class="row" id="convFilters">
+              <div class="conv-filters" id="convFilters">
                 <button class="chip on" data-f="all">Semua <b data-n="all"></b></button>
                 <button class="chip" data-f="bot">🤖 Ditangani bot <b data-n="bot"></b></button>
                 <button class="chip" data-f="wait">🙋 Menunggu CS <b data-n="wait"></b></button>
                 <button class="chip" data-f="cs">💬 Ditangani CS <b data-n="cs"></b></button>
-                <select class="f" id="hours" style="margin-left:auto;padding:4px 8px"><option value="24">24 jam</option><option value="72">3 hari</option><option value="168">7 hari</option><option value="720">30 hari</option></select>
               </div>
+              <label class="conv-hours">Chat dalam <select class="f" id="hours"><option value="24">24 jam terakhir</option><option value="72">3 hari terakhir</option><option value="168">7 hari terakhir</option><option value="720">30 hari terakhir</option></select></label>
             </div>
             <div class="list-body" id="convList"></div>
           </div>
@@ -1257,6 +1262,13 @@ $$('.nav').forEach((b) => b.onclick = () => go(b.dataset.page));
 document.addEventListener('click', (e) => { const g = e.target.closest('[data-goto]'); if (g) go(g.dataset.goto); });
 
 let info = null, sessions = [];
+function clockAt(iso) {
+  if (!iso) return '';
+  return new Intl.DateTimeFormat('id-ID', { timeZone: info.timezone || undefined, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(iso)).replace(':', '.');
+}
+function changeText(iso) {
+  return iso ? `jam ${clockAt(iso)} (${countdown(iso)} lagi)` : '';
+}
 function countdown(iso) {
   if (!iso) return '';
   const m = Math.max(0, Math.round((new Date(iso) - Date.now()) / 60000));
@@ -1276,8 +1288,8 @@ async function loadStatus() {
   else if (main.reconnecting) { wa.className = 'pill warn pulse'; wa.innerHTML = '<span class="dot"></span>Menyambung ulang…'; }
   else { wa.className = 'pill bad'; wa.innerHTML = '<span class="dot"></span>WhatsApp terputus'; }
   const bp = $('#botPill');
-  if (info.botActive) { bp.className = 'pill good pulse'; bp.innerHTML = `<span class="dot"></span>Bot aktif${info.nextChange ? ' · diam dalam ' + countdown(info.nextChange) : ''}`; }
-  else { bp.className = 'pill quiet'; bp.innerHTML = `<span class="dot"></span>Bot diam${info.nextChange ? ' · aktif dalam ' + countdown(info.nextChange) : ''}`; }
+  if (info.botActive) { bp.className = 'pill good pulse'; bp.innerHTML = `<span class="dot"></span>Bot sedang membalas pelanggan${info.nextChange ? ' · berhenti ' + changeText(info.nextChange) : ''}`; }
+  else { bp.className = 'pill quiet'; bp.innerHTML = `<span class="dot"></span>Bot istirahat, tidak membalas${info.nextChange ? ' · mulai membalas ' + changeText(info.nextChange) : ''}`; }
   $('#brandSub').textContent = `${info.botName} · CS ${info.csName}`;
   renderRelink(info.relink); renderCrash(info.abrupt); renderHandovers(info); const missing = info.mediaMissing; const nm = $('#navMedia'); nm.textContent = missing; nm.classList.toggle('hidden', !missing);
 }
@@ -1368,10 +1380,10 @@ async function loadRingkasan() {
   const active = info.botActive;
   $('#heroTitle').textContent = info.holiday
     ? `${info.botName} berjaga 24 jam · mode libur${info.holiday.label ? ' ' + info.holiday.label : ''}`
-    : active ? `${info.botName} sedang berjaga` : `${info.botName} sedang istirahat`;
+    : active ? `${info.botName} sedang membalas pelanggan` : `${info.botName} sedang istirahat`;
   $('#heroText').textContent = active
-    ? `Membalas pelanggan sembari menunggu CS ${info.csName}. Berhenti ${info.nextChange ? 'dalam ' + countdown(info.nextChange) : ''}.`
-    : `Jam kerja: CS ${info.csName} yang menangani. ${info.botName} mulai lagi ${info.nextChange ? 'dalam ' + countdown(info.nextChange) : ''}.`;
+    ? `Sekarang ${info.botName} yang membalas pelanggan, sambil menunggu CS ${info.csName}.${info.nextChange ? ' ' + info.botName + ' berhenti membalas ' + changeText(info.nextChange) + '.' : ''}`
+    : `Sekarang CS ${info.csName} yang menjawab pelanggan, ${info.botName} tidak membalas.${info.nextChange ? ' ' + info.botName + ' mulai membalas ' + changeText(info.nextChange) + '.' : ''}`;
   $('#heroBadge').style.background = main?.connected ? 'var(--good)' : 'var(--warn)';
   if (info.forceMode) $('#heroText').textContent += ` (BOT_FORCE=${info.forceMode})`;
   renderUpdateLine(info);

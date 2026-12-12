@@ -755,3 +755,13 @@ test('the greeting that is already sent is cut off whole, including the school o
     assert.equal(result.reply, expected);
     assert.match(sent, /Nama pelanggan: Aditya/);
 });
+
+test('a reply that only repeats the previous bot message is still sent, never handed to CS (2026-12-12)', async () => {
+    config.ollama.rewrite = false;
+    const last = 'Untuk bahan kaos ada Cotton Combed 24s dan 30s, Kak. Mau pakai yang mana?';
+    const fetchImpl = async () => ({ ok: true, json: async () => ({ message: { content: JSON.stringify({ balasan: 'Untuk bahan kaos ada Cotton Combed 24s dan 30s ya Kak. Mau pakai yang mana?', kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) } }) });
+    const r = await withAi(() => askChat({ text: 'bahannya apa?', history: [{ who: 'bot', text: last }] }, { media, fetchImpl }));
+    assert.match(r.reply, /Cotton Combed/);
+    const money = async () => ({ ok: true, json: async () => ({ message: { content: JSON.stringify({ balasan: 'Harganya Rp 45.000 kak, Mau pakai yang mana ya Kak? Kami siap bantu.', kirim: [], serahkan_cs: false, alasan: '', catatan_cs: '', nama_pelanggan: '', produk: '', terjawab: [] }) } }) });
+    await assert.rejects(withAi(() => askChat({ text: 'harga?', history: [{ who: 'bot', text: last }] }, { media, fetchImpl: money })), /ditolak/);
+});

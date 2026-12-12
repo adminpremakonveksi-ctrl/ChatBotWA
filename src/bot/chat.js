@@ -291,6 +291,8 @@ function amountOf(mention) {
 
 const amountsIn = (text) => new Set((String(text ?? '').match(MONEY_ANY) ?? []).map(amountOf));
 
+const REPEAT_PROBLEM = 'hampir sama dengan balasanmu sebelumnya; tulis tanggapan baru untuk pesan ini';
+
 export function checkReply(reply, allowed, { money = '', previous = '', promotions = '' } = {}) {
     let text = String(reply ?? '').trim();
     if (!text) return 'balasan kosong';
@@ -299,7 +301,7 @@ export function checkReply(reply, allowed, { money = '', previous = '', promotio
     const emoji = text.match(/\p{Extended_Pictographic}/gu) ?? [];
     if (emoji.length > 3) return `terlalu banyak emoji (${emoji.length}, maksimal 3)`;
 
-    if (previous && similar(text, previous) >= 0.8 && text.length > 40) return 'hampir sama dengan balasanmu sebelumnya; tulis tanggapan baru untuk pesan ini';
+    if (previous && similar(text, previous) >= 0.8 && text.length > 40) return REPEAT_PROBLEM;
 
     const amounts = amountsIn(money);
     const mentions = text.match(MONEY_ANY) ?? [];
@@ -412,7 +414,12 @@ async function answerWith(input, parts, { media, fetchImpl, lean = false }) {
         }
         const reply = (input.greeted ? dropGreeting(replyOf(answer), input.name, input.origin) : String(replyOf(answer) ?? '')).trim();
         const previous = [...(input.history ?? [])].reverse().find((h) => h.who === 'bot')?.text ?? '';
-        const problem = checkReply(reply, allowed, { money: knowledge, previous, promotions: promotionKnowledge({ focus: input.focus ?? [], at: input.now ?? new Date() }) });
+        const guardOptions = { money: knowledge, promotions: promotionKnowledge({ focus: input.focus ?? [], at: input.now ?? new Date() }) };
+        let problem = checkReply(reply, allowed, { ...guardOptions, previous });
+        if (problem === REPEAT_PROBLEM && attempt >= maxCalls()) {
+            problem = checkReply(reply, allowed, guardOptions);
+            if (!problem) logger.info({ siapa: input.who }, 'balasan mirip balasan sebelumnya tetap dikirim, mengulang jawaban bukan alasan menyerahkan chat ke CS');
+        }
 
         if (!problem) {
             if (refused) recordAi({ who: input.who, message: input.text, reply: refused.reply, problem: refused.problem, outcome: 'ditulis ulang' });

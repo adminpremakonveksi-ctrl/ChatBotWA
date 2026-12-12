@@ -175,6 +175,7 @@ app.get('/info', wrap(async (req, res) => {
         schedule: describeHours(config.bot.activeFrom, config.bot.activeUntil),
         botActive: isBotActive(),
         nextChange: nextChange()?.toISOString() ?? null,
+        timezone: config.bot.timezone,
         activeFrom: config.bot.activeFrom,
         activeUntil: config.bot.activeUntil,
         clock: localClock(new Date(), config.bot.timezone),
@@ -533,9 +534,16 @@ app.post('/ai/test', wrap(async (req, res) => {
 }));
 
 app.put('/settings', wrap(async (req, res) => {
+    const before = currentSettings();
     const values = updateSettings(req.body ?? {});
+    const changes = {};
 
-    logger.info({ fields: Object.keys(req.body ?? {}) }, 'pengaturan diubah dari konsol');
+    for (const key of Object.keys(req.body ?? {})) {
+        if (/key|token|secret|password|auth/i.test(key) || JSON.stringify(before[key]) === JSON.stringify(values[key])) continue;
+        changes[key] = { dari: String(before[key] ?? '').slice(0, 80), ke: String(values[key] ?? '').slice(0, 80) };
+    }
+
+    logger.info({ fields: Object.keys(req.body ?? {}), perubahan: changes }, 'pengaturan diubah dari konsol');
     res.json({ values });
 }));
 
