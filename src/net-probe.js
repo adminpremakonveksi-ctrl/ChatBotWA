@@ -485,6 +485,7 @@ const noteSilence = (session, log, { at, since, health, sources }) => {
             pesanTerakhir: iso(health.lastMessageNodeAt),
             pesanPelangganTerakhir: health.lastCustomerAt ?? null,
             node: health.nodes ?? null,
+            jenisPesanMasuk: health.messageProfile ?? null,
             jaringan: lastNetworkText(),
             kunci: keyEvidence(session),
         },

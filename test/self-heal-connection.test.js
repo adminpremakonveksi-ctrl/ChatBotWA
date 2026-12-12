@@ -398,3 +398,45 @@ test('fewer than three refused retry requests do not start the ladder', async ()
     assert.deepEqual(result.steps, []);
     resetLibraryRejections();
 });
+
+test('a bot that no customer reaches for ninety minutes in its active hours tries to heal itself, once per quiet episode (client, 2026-12-11)', async () => {
+    reset();
+    const force = config.bot.forceMode;
+    config.bot.forceMode = 'always';
+    try {
+        const customerAt = new Date(BASE - 100 * MINUTE).toISOString();
+        const { session, state } = fixture('tangga-pelanggan-diam', BASE, { lastNodeAt: BASE, lastMessageNodeAt: BASE - MINUTE, lastCustomerAt: customerAt });
+
+        let at = BASE;
+        const steps = [];
+        for (let i = 0; i < 6; i++) {
+            state.lastNodeAt = at;
+            state.lastMessageNodeAt = at - MINUTE;
+            const result = await selfHealTick({ sessions: [session], at, log: session.log });
+            if (result?.steps?.length) steps.push(...result.steps.map((step) => step.step));
+            at += STEP_GAP_MS + 1000;
+        }
+
+        assert.deepEqual(steps, [1, 2, 3], 'liveness, pre-keys, one socket refresh, then it stops for this quiet spell');
+        assert.equal(session.refreshes.length, 1);
+        assert.ok(session.log.entries.some((entry) => /^pemulihan sambungan langkah 1$/.test(entry[2]) && /mungkin bot tuli diam-diam/.test(entry[1].pemicu)));
+        assert.equal(session.log.entries.some((entry) => /dibatasi|peringatan/i.test(entry[2] ?? '') && entry[0] === 'warn'), false, 'a quiet evening never raises an alarm');
+    } finally {
+        config.bot.forceMode = force;
+    }
+});
+
+test('a customer who wrote five minutes ago, or six hours ago, does not start the ladder', async () => {
+    reset();
+    const force = config.bot.forceMode;
+    config.bot.forceMode = 'always';
+    try {
+        for (const [name, ago] of [['recent', 5], ['old', 7 * 60]]) {
+            const { session } = fixture(`tangga-${name}`, BASE, { lastNodeAt: BASE, lastMessageNodeAt: BASE - MINUTE, lastCustomerAt: new Date(BASE - ago * MINUTE).toISOString() });
+            const result = await selfHealTick({ sessions: [session], at: BASE, log: session.log });
+            assert.equal(result?.steps?.length ?? 0, 0, name);
+        }
+    } finally {
+        config.bot.forceMode = force;
+    }
+});

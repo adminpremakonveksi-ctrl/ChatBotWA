@@ -643,11 +643,31 @@ function Get-LatestVersion {
     return $null
 }
 
-function Install-UpdateFiles {
-    param($Latest)
+function Get-StagedUpdate {
+    param($Latest, [string]$StageDir)
 
     $src = $Latest.Src
     $headers = @{ 'User-Agent' = 'ChatBot-Prema-Updater' }
+    $ref = if ($Latest.Sha) { $Latest.Sha } else { $src.Branch }
+
+    Remove-Item $StageDir -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Path $StageDir | Out-Null
+
+    $zip = Join-Path $StageDir 'update.zip'
+    Invoke-WebRequest -Uri "https://codeload.github.com/$($src.Owner)/$($src.Repo)/zip/$ref" -OutFile $zip -Headers $headers -UseBasicParsing -TimeoutSec 300
+    $unzipped = Join-Path $StageDir 'isi'
+    Expand-Archive -Path $zip -DestinationPath $unzipped -Force
+
+    $source = Get-ChildItem $unzipped -Directory | Select-Object -First 1
+    if (-not $source -or -not (Test-Path (Join-Path $source.FullName 'src\index.js'))) {
+        throw 'Isi unduhan bukan ChatBot Prema. Periksa scripts\repo.txt.'
+    }
+
+    return $source.FullName
+}
+
+function Install-UpdateFiles {
+    param($Latest, [string]$Staged)
 
     if (Test-DevCheckout) {
 
@@ -657,28 +677,20 @@ function Install-UpdateFiles {
         if ($LASTEXITCODE -ne 0) { throw 'git pull gagal. Ada perubahan lokal yang bentrok?' }
     } else {
 
-        Write-Step 'Mengunduh versi terbaru'
-        $tmp = Join-Path $env:TEMP "chatbot-update-$(Get-Random)"
-        New-Item -ItemType Directory -Path $tmp | Out-Null
-
+        $stage = Join-Path $env:TEMP "chatbot-update-$(Get-Random)"
         try {
-            $ref = if ($Latest.Sha) { $Latest.Sha } else { $src.Branch }
-            $zip = Join-Path $tmp 'update.zip'
-            Invoke-WebRequest -Uri "https://codeload.github.com/$($src.Owner)/$($src.Repo)/zip/$ref" -OutFile $zip -Headers $headers -UseBasicParsing -TimeoutSec 300
-            Expand-Archive -Path $zip -DestinationPath $tmp -Force
-
-            $source = Get-ChildItem $tmp -Directory | Select-Object -First 1
-            if (-not $source -or -not (Test-Path (Join-Path $source.FullName 'src\index.js'))) {
-                throw 'Isi unduhan bukan ChatBot Prema. Periksa scripts\repo.txt.'
+            if (-not $Staged) {
+                Write-Step 'Mengunduh versi terbaru'
+                $Staged = Get-StagedUpdate $Latest $stage
+                Write-Ok 'terunduh'
             }
-            Write-Ok 'terunduh'
 
             Write-Step 'Memasang pembaruan'
             Invoke-Stop -Quiet
-            & robocopy $source.FullName $root /E /XD data media logs node_modules .git /XF .env /NFL /NDL /NJH /NJS /NP | Out-Host
+            & robocopy $Staged $root /E /XD data media logs node_modules .git /XF .env /NFL /NDL /NJH /NJS /NP | Out-Host
             if ($LASTEXITCODE -ge 8) { throw "Gagal menyalin file pembaruan (robocopy $LASTEXITCODE)." }
         } finally {
-            Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+            Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -764,8 +776,16 @@ function Get-ShortSha {
 
 function Write-UpdateLog {
     param([string]$Text)
-    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
-    Add-Content -Path $logFile -Value "===== $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') pembaruan otomatis: $Text ====="
+    $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') pembaruan otomatis: $Text`r`n"
+    $script:UpdateSteps = @($script:UpdateSteps) + "$(Get-Date -Format 'HH:mm:ss') $Text"
+    foreach ($name in @('pembaruan.log', 'bot.log')) {
+        try {
+            New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+            [System.IO.File]::AppendAllText((Join-Path $logDir $name), $(if ($name -eq 'bot.log') { "===== $line" } else { $line }))
+        } catch {
+            continue
+        }
+    }
 }
 
 function Write-UpdateResult {
@@ -878,6 +898,7 @@ function Invoke-AutoUpdate {
     $dataDir = Join-Path $root 'data'
     $lockFile = Join-Path $dataDir 'pembaruan.lock'
     $backupDir = Join-Path $dataDir 'kode-sebelumnya'
+    $stageDir = Join-Path $dataDir 'pembaruan-siap'
     $previous = Get-InstalledVersion
     $held = $false
 
@@ -918,6 +939,19 @@ function Invoke-AutoUpdate {
             return
         }
 
+        $staged = $null
+        try {
+            Write-UpdateLog "mengunduh versi baru $(Get-ShortSha $latest.Sha) selagi bot masih berjalan"
+            $staged = Get-StagedUpdate $latest $stageDir
+            Write-UpdateLog 'unduhan diperiksa dan siap dipasang'
+        } catch {
+            $why = "unduhan versi baru gagal, bot tidak dimatikan: $($_.Exception.Message)"
+            Write-UpdateLog $why
+            Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
+            Write-RefusedMarker $why
+            return
+        }
+
         Write-RunningMarker
         Write-UpdateLog "versi baru $(Get-ShortSha $latest.Sha) disiapkan"
 
@@ -934,7 +968,7 @@ function Invoke-AutoUpdate {
         $healthy = $false
         $reason = ''
         try {
-            Install-UpdateFiles $latest
+            Install-UpdateFiles $latest $staged
             Initialize-Bot | Out-Null
             Release-UpdateLock $lockFile
             $held = $false
@@ -977,9 +1011,18 @@ function Invoke-AutoUpdate {
         Write-UpdateResult -Ok $false -Sha $latest.Sha -From $previous -Reason $reason -RolledBack $rolledBack
         Write-UpdateLog "kembali ke versi lama: $rolledBack"
     } catch {
-        Write-UpdateLog "berhenti: $($_.Exception.Message)"
+        $stopped = $_.Exception.Message
+        $detail = "$($_.Exception.GetType().FullName): $stopped | di: $($_.InvocationInfo.PositionMessage -replace '\s+', ' ') | tahap terakhir: $((@($script:UpdateSteps) | Select-Object -Last 4) -join ' ; ')"
+        Write-UpdateLog "berhenti: $detail"
+        try {
+            $sha = if ($latest -and $latest.Sha) { $latest.Sha } else { $null }
+            Write-UpdateResult -Ok $false -Sha $sha -From $previous -Reason "pembaruan berhenti di tengah jalan: $detail" -RolledBack $false
+        } catch {
+            Write-UpdateLog "laporan kegagalan tidak bisa ditulis: $($_.Exception.Message)"
+        }
     } finally {
         if ($held) { Release-UpdateLock $lockFile }
+        Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
         Start-BotIfStopped
     }
 }

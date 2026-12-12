@@ -27,8 +27,12 @@ const EVERY_MS = 5 * 60000;
 const MIN_BOOT_MS = 5 * 60000;
 const MIN_ATTEMPT_MS = 60 * 60000;
 const QUIET_MS = 15 * 60000;
+const STALLED_AFTER_MS = 10 * 60000;
+const RETRY_BASE_MS = 2 * 3600000;
+const RETRY_MAX_MS = 24 * 3600000;
+export const FAILURES_KEY = 'update:failures';
 const START_TIMEOUT_MS = 15 * 1000;
-export const MARKER_WAIT_MS = 30 * 1000;
+export const MARKER_WAIT_MS = 6 * 60 * 1000;
 const MARKER_NAMES = [MARKER_NAME, RUNNING_NAME, REFUSED_NAME];
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -139,6 +143,7 @@ export function decideAutoUpdate({
     now = Date.now(),
     bootedAt = now,
     lastAttemptAt = null,
+    failures = 1,
 } = {}) {
     if (!enabled) return { install: false, reason: 'pembaruan otomatis mati' };
 
@@ -148,7 +153,13 @@ export function decideAutoUpdate({
 
     const latest = sha7(update.latest);
     if (lastResult?.ok === false && String(lastResult.sha ?? '').startsWith(latest)) {
-        return { install: false, reason: `versi ${latest} sudah pernah gagal di sini` };
+        const failedAt = moment(lastResult.at);
+        const wait = Math.min(RETRY_BASE_MS * 2 ** Math.max(0, failures - 1), RETRY_MAX_MS);
+        if (failedAt === null || now - failedAt < wait) {
+            const minutes = failedAt === null ? null : Math.ceil((wait - (now - failedAt)) / 60000);
+
+            return { install: false, reason: `versi ${latest} sudah pernah gagal di sini${minutes === null ? '' : `, dicoba lagi sekitar ${minutes} menit lagi`}` };
+        }
     }
 
     if (now - bootedAt < MIN_BOOT_MS) return { install: false, reason: 'bot baru saja menyala' };
@@ -225,6 +236,22 @@ const reportMissedStart = ({ dir = dataDir } = {}) => {
     return attempt;
 };
 
+const failureCount = (sha) => {
+    try {
+        const saved = JSON.parse(getSetting(FAILURES_KEY) || 'null');
+
+        return saved && saved.sha === sha ? Number(saved.count) || 0 : 0;
+    } catch {
+        return 0;
+    }
+};
+
+const countFailure = (result) => {
+    const sha = sha7(result.sha);
+    if (!sha) return;
+    setSetting(FAILURES_KEY, JSON.stringify({ sha, count: result.ok === false ? failureCount(sha) + 1 : 0 }));
+};
+
 export function reportUpdateResult({ dir = dataDir, io = fs } = {}) {
     const file = path.join(dir, RESULT_NAME);
     let text;
@@ -255,6 +282,7 @@ export function reportUpdateResult({ dir = dataDir, io = fs } = {}) {
     const from = sha7(result.from);
 
     setSetting(LAST_RESULT_KEY, JSON.stringify(result));
+    countFailure(result);
     queueUpdateNotice(result);
 
     if (result.ok === false) {
@@ -274,8 +302,54 @@ export function reportUpdateResult({ dir = dataDir, io = fs } = {}) {
     return result;
 }
 
+const updaterNote = () => {
+    try {
+        const lines = fs.readFileSync(path.join(root, 'logs', 'pembaruan.log'), 'utf8').trim().split(/\r?\n/);
+
+        return lines.slice(-6).join(' | ').slice(0, 1200);
+    } catch {
+        return null;
+    }
+};
+
+export function reportStalledUpdate({ dir = dataDir, now = Date.now() } = {}) {
+    const attempt = lastAttempt();
+    if (!attempt?.at || attempt.stalled) return null;
+    if (now - attempt.at < STALLED_AFTER_MS) return null;
+    if (!readRunningMarker(dir)) return null;
+    if (fs.existsSync(path.join(dir, RESULT_NAME))) return null;
+
+    const reported = readJson(path.join(dir, REPORTED_NAME));
+    const remembered = rememberedResult();
+    const answered = [reported, remembered].some((result) => result && Date.parse(result.at) >= attempt.at - 60000);
+    if (answered) return null;
+
+    setSetting(ATTEMPT_KEY, JSON.stringify({ ...attempt, stalled: true }));
+
+    const result = {
+        ok: false,
+        sha: attempt.sha ?? null,
+        from: null,
+        at: new Date(now).toISOString(),
+        reason: `pembaruan berhenti di tengah jalan tanpa laporan; program pembaruan tidak sempat menulis sebabnya${updaterNote() ? `. Baris terakhir catatannya: ${updaterNote()}` : ', dan tidak ada catatan logs\\pembaruan.log'}`,
+        rolledBack: false,
+    };
+
+    try {
+        fs.writeFileSync(path.join(dir, RESULT_NAME), JSON.stringify(result));
+    } catch (error) {
+        log.warn({ quiet: true, err: error.message }, 'laporan pembaruan yang berhenti tidak bisa ditulis');
+
+        return null;
+    }
+
+    return reportUpdateResult({ dir });
+}
+
 export async function autoUpdateTick({ manager, bot, actions, clock = Date.now, status = updateStatus, dir = dataDir, bootedAt = Date.now() - process.uptime() * 1000 }) {
     try {
+        reportStalledUpdate({ dir, now: clock() });
+
         const update = status();
         const decision = decideAutoUpdate({
             enabled: config.update.auto,
@@ -287,6 +361,7 @@ export async function autoUpdateTick({ manager, bot, actions, clock = Date.now, 
             now: clock(),
             bootedAt,
             lastAttemptAt: lastAttempt()?.at ?? null,
+            failures: Math.max(1, failureCount(sha7(update.latest))),
         });
 
         if (!decision.install) return decision;

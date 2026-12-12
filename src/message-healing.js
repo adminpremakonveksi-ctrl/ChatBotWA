@@ -42,6 +42,11 @@ export class MessageHealing {
         this.onUnresolvedOwn = onUnresolvedOwn;
         this.likelyAuto = likelyAuto;
         this.seen = new Map();
+        this.confirmed = new Map();
+        this.replaySeen = 0;
+        this.replayConfirmFailed = 0;
+        this.replayConfirms = 0;
+        this.replayConfirmed = 0;
         this.reconnect = reconnect;
         this.log = log;
         this.clock = clock;
@@ -91,6 +96,9 @@ export class MessageHealing {
             sesiHpRusak: status.ownSessionBroken,
             perluScanUlang: status.needsRelink,
             pembaruanSesiHp: this.state.sessionRefreshes ?? 0,
+            pesanLamaDikirimUlang: this.replaySeen,
+            pesanLamaDikonfirmasi: this.replayConfirmed,
+            konfirmasiGagal: this.replayConfirmFailed,
         };
     }
 
@@ -99,6 +107,8 @@ export class MessageHealing {
         const key = { ...detail.key };
         if (this.seen.has(key.id) || this.storedSeen(key.id)) {
             this.log.info({ messageId: key.id, err: detail.err?.message }, 'pesan yang sudah terbaca dikirim ulang WhatsApp; diabaikan');
+            this.replaySeen += 1;
+            this.#confirmReplay(key, detail.err?.senderJid);
             return true;
         }
         const existing = this.state.pending.find((p) => p.key.id === key.id);
@@ -130,6 +140,38 @@ export class MessageHealing {
 
     kind(p) {
         return senderKind(p, this.ownDevice());
+    }
+
+    #confirmReplay(key, senderJid) {
+        const id = key?.id;
+        const socket = this.socket();
+        if (!id || !socket || typeof socket.sendReceipt !== 'function' || !key.remoteJid) return;
+        if (this.confirmed.has(id)) return;
+        this.confirmed.set(id, this.clock());
+        if (this.confirmed.size > 3000) {
+            for (const old of this.confirmed.keys()) {
+                this.confirmed.delete(old);
+                if (this.confirmed.size <= 2000) break;
+            }
+        }
+
+        const author = typeof senderJid === 'string' ? senderJid : key.participant;
+        const participant = key.fromMe && !String(key.remoteJid).endsWith('@g.us') ? author : key.participant;
+        const type = key.fromMe ? 'sender' : undefined;
+        this.replayConfirms += 1;
+        Promise.resolve()
+            .then(() => withDeadline(() => socket.sendReceipt(key.remoteJid, participant, [id], type), 10000, 'konfirmasi pesan lama'))
+            .then(() => {
+                this.replayConfirmed += 1;
+                if (this.replayConfirmed === 1 || this.replayConfirmed % 100 === 0) {
+                    this.log.info({ jumlah: this.replayConfirmed, jenis: key.fromMe ? 'perangkat toko' : 'pelanggan', perangkat: deviceOfJid(author) ?? null }, 'pesan lama yang sudah terbaca dikonfirmasi ke WhatsApp agar tidak dikirim ulang');
+                }
+            })
+            .catch((error) => {
+                this.confirmed.delete(id);
+                this.replayConfirmFailed += 1;
+                quietError(this.log, { kind: 'konfirmasi-pesan-lama', error, message: 'konfirmasi pesan lama ke WhatsApp gagal' });
+            });
     }
 
     storedSeen(id) {
@@ -309,6 +351,7 @@ export class MessageHealing {
     release(old) {
         if (!old.length) return;
         for (const p of old) this.handoverOwn(p);
+        for (const p of old) this.#confirmReplay(p.key, p.error?.sender);
         this.state.pending = this.state.pending.filter((p) => !old.includes(p));
         const counted = old.filter((p) => !this.autoOwn(p));
         this.state.lost += counted.length;

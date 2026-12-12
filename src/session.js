@@ -15,7 +15,7 @@ import makeWASocket, {
 } from 'baileys';
 
 import { useSqliteAuthState } from './auth-state.js';
-import { queueSilenceNotice, queueSilenceRecovery, silenceNoticeAllowed, SILENCE_FROM, SILENCE_NOTICE_MS, SILENCE_UNTIL } from './alerts.js';
+import { queueSilenceNotice, queueSilenceRecovery, silenceNoticeAllowed, CUSTOMER_SILENCE_NOTICE_MS, SILENCE_FROM, SILENCE_NOTICE_MS, SILENCE_UNTIL } from './alerts.js';
 import { keyStatus } from './ai-keys.js';
 import { storeMessageLooksAuto } from './bot/auto-messages.js';
 import { catalogFailureFields, catalogOwner, NO_CATALOG_LINK_NOTE, recordSyncError, syncCatalog, testCatalog } from './bot/catalog.js';
@@ -46,6 +46,7 @@ import { quietError } from './quiet-log.js';
 import { describeError, wrapSocketErrors } from './error-detail.js';
 import { resolveWaVersion } from './wa-version.js';
 import { SendDeviceProbe, badRequestOfSessions } from './send-probe.js';
+import { addProfile } from './node-profile.js';
 
 const MAX_BACKOFF_MS = 60000;
 const RECONNECTS_BEFORE_ALERT = 3;
@@ -148,6 +149,8 @@ export class Session {
         this.intake = freshIntake();
         this.nodes = freshNodes();
         this.beatNodes = freshNodes();
+        this.messageProfile = {};
+        this.beatMessageProfile = {};
         this.beatCustomers = 0;
         this.beatOwnDevices = 0;
         this.lastNodeAt = null;
@@ -629,6 +632,7 @@ export class Session {
             lastMessageNodeAt: this.lastMessageNodeAt,
             lastCustomerAt: settingIso(getSetting('incoming:last_at')),
             nodes: { ...this.nodes },
+            messageProfile: { ...this.messageProfile },
             intake: { ...this.intake },
             prekeys: { ...this.prekeys },
             version: this.waVersion ? this.waVersion.join('.') : null,
@@ -746,6 +750,8 @@ export class Session {
         this.drops = 0;
         const nodes = this.nodes;
         this.nodes = freshNodes();
+        const messageProfile = this.messageProfile;
+        this.messageProfile = {};
 
         return {
             keadaan: this.state,
@@ -756,8 +762,10 @@ export class Session {
             antreanKeluar: pendingDeliveries(this.key).length,
             antreanMasuk: incomingRows(this.key).length,
             pemulihan: this.healing.report(),
+            jenisPesanMasuk: messageProfile,
             pesanPelangganTerakhir: getSetting('incoming:last_at'),
             node: nodes,
+            jenisPesanMasuk: messageProfile,
             nodeTerakhir: toIso(this.lastNodeAt),
             pesanTerakhir: toIso(this.lastMessageNodeAt),
             kunciSekaliPakai: { ...this.prekeys },
@@ -813,6 +821,8 @@ export class Session {
         }
 
         const nodes = this.beatNodes;
+        const messageProfile = this.beatMessageProfile;
+        this.beatMessageProfile = {};
         const customers = this.beatCustomers;
         const ownDevices = this.beatOwnDevices;
         this.beatNodes = freshNodes();
@@ -846,6 +856,8 @@ export class Session {
 
         this.lastNodeAt = this.now();
         if (tag === 'message') {
+            addProfile(this.messageProfile, frame);
+            addProfile(this.beatMessageProfile, frame);
             this.lastMessageNodeAt = this.lastNodeAt;
             this.#persistLastMessageNode();
             if (this.silenceAlerted) {
@@ -877,17 +889,24 @@ export class Session {
 
     #queueSilenceNoticeIfDue() {
         const at = this.now();
-        if (this.state !== 'connected' || this.lastMessageNodeAt === null) return;
-        if (at - this.lastMessageNodeAt < SILENCE_NOTICE_MS) return;
+        if (this.state !== 'connected') return;
         const date = new Date(at);
         if (!inWindow(localClock(date, config.bot.timezone).minutes, SILENCE_FROM, SILENCE_UNTIL)) return;
         if (getSetting('incoming:last_day') !== localDateString(date, config.bot.timezone)) return;
+
+        const customerIso = settingIso(getSetting('incoming:last_at'));
+        const customerAt = customerIso ? Date.parse(customerIso) : null;
+        const nodeSilent = this.lastMessageNodeAt !== null && at - this.lastMessageNodeAt >= SILENCE_NOTICE_MS;
+        const customerSilent = customerAt !== null && at - customerAt >= CUSTOMER_SILENCE_NOTICE_MS;
+        if (!nodeSilent && !customerSilent) return;
         if (!silenceNoticeAllowed(at)) return;
 
-        const queued = queueSilenceNotice({ since: this.lastMessageNodeAt, keyState: keyStatus()[0]?.state ?? null, at });
+        const kind = nodeSilent ? 'pesan' : 'pelanggan';
+        const since = nodeSilent ? this.lastMessageNodeAt : customerAt;
+        const queued = queueSilenceNotice({ since, keyState: keyStatus()[0]?.state ?? null, kind, at });
         if (!queued) return;
         this.silenceAlerted = true;
-        this.log.info({ sejak: shopClock(this.lastMessageNodeAt) }, 'pemilik dikabari: bot tersambung tetapi tidak menerima pesan');
+        this.log.info({ sejak: shopClock(since), jenis: kind }, 'pemilik dikabari: bot tersambung tetapi tidak menerima pesan');
     }
 
     #topUpPreKeys() {

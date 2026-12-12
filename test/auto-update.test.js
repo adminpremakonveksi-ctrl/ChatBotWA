@@ -9,7 +9,7 @@ import test from 'node:test';
 import { mock } from 'node:test';
 
 import { app, systemActions } from '../src/index.js';
-import { ATTEMPT_KEY, BROKEN_NAME, LAST_RESULT_KEY, MARKER_NAME, REFUSED_NAME, REPORTED_NAME, RESULT_NAME, RUNNING_NAME, autoUpdateTick, decideAutoUpdate, lastUpdateResult, reportUpdateResult, startAutoUpdate, startUpdater, waitForUpdateStart } from '../src/auto-update.js';
+import { ATTEMPT_KEY, BROKEN_NAME, LAST_RESULT_KEY, MARKER_NAME, REFUSED_NAME, REPORTED_NAME, RESULT_NAME, RUNNING_NAME, autoUpdateTick, decideAutoUpdate, lastUpdateResult, reportStalledUpdate, reportUpdateResult, startAutoUpdate, startUpdater, waitForUpdateStart } from '../src/auto-update.js';
 import { UPDATE_NOTICE_KEY, checkAlerts, queueUpdateNotice, resetAlertState, updateNoticeText } from '../src/alerts.js';
 import { Bot } from '../src/bot/bot.js';
 import { config } from '../src/config.js';
@@ -774,3 +774,73 @@ test('a failed update notice never skips or delays the ordinary owner alerts, an
     }
 });
 
+
+test('an updater that started but never reported is recorded as failed once, so the same version is not retried every hour', async () => {
+    const dir = tempDir();
+    const attemptAt = NOW - 30 * 60000;
+
+    clearUpdateState();
+    try {
+        setSetting(ATTEMPT_KEY, JSON.stringify({ sha: 'bbbbbbb', at: attemptAt }));
+        fs.writeFileSync(path.join(dir, RUNNING_NAME), JSON.stringify({ pid: 4242 }));
+
+        assert.equal(reportStalledUpdate({ dir, now: attemptAt + 5 * 60000 }), null, 'the launcher may still be working');
+        assert.equal(JSON.parse(getSetting(ATTEMPT_KEY)).stalled, undefined);
+
+        const result = reportStalledUpdate({ dir, now: NOW });
+        assert.equal(result.ok, false);
+        assert.match(result.reason, /berhenti di tengah jalan/);
+        assert.ok(activity().some((row) => /gagal/.test(row.action)));
+        assert.equal(JSON.parse(getSetting(LAST_RESULT_KEY)).sha, 'bbbbbbb');
+
+        assert.equal(reportStalledUpdate({ dir, now: NOW + 60000 }), null, 'reported once');
+
+        let clock = NOW + 3600000;
+        const options = {
+            manager: { list: () => [{ connected: true }] },
+            bot: { isBusy: () => false },
+            actions: { autoUpdate: async () => ({ started: false, refused: true, reason: 'dicoba lagi' }) },
+            clock: () => clock,
+            status: () => ({ available: true, latest: 'bbbbbbb', skipped: null }),
+            dir,
+            bootedAt: NOW - 3 * 3600000,
+        };
+        updateSettings({ autoUpdate: true });
+        assert.match((await autoUpdateTick(options)).reason, /sudah pernah gagal.*lagi sekitar \d+ menit/);
+
+        clock = NOW + 3 * 3600000;
+        assert.match((await autoUpdateTick(options)).reason, /dicoba lagi/, 'after the wait the bot tries the same version again by itself');
+    } finally {
+        clearUpdateState();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('a finished update is not mistaken for a stalled one', () => {
+    const dir = tempDir();
+
+    clearUpdateState();
+    try {
+        setSetting(ATTEMPT_KEY, JSON.stringify({ sha: 'bbbbbbb', at: NOW - 30 * 60000 }));
+        fs.writeFileSync(path.join(dir, RUNNING_NAME), JSON.stringify({ pid: 4242 }));
+        fs.writeFileSync(path.join(dir, REPORTED_NAME), JSON.stringify({ ok: true, sha: LATEST, from: OLD, at: new Date(NOW - 20 * 60000).toISOString() }));
+
+        assert.equal(reportStalledUpdate({ dir, now: NOW }), null);
+        assert.equal(activity().some((row) => /gagal/.test(row.action)), false);
+    } finally {
+        clearUpdateState();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('a failed version is retried by itself with a growing wait, up to a day', () => {
+    const failed = { ok: false, sha: LATEST, from: OLD, at: new Date(NOW).toISOString() };
+    const at = (hours, failures) => decideAutoUpdate(input({ lastResult: failed, failures, now: NOW + hours * 3600000, bootedAt: NOW - 3600000 }));
+
+    assert.equal(at(1, 1).install, false);
+    assert.equal(at(2.1, 1).install, true);
+    assert.equal(at(3, 2).install, false);
+    assert.equal(at(4.1, 2).install, true);
+    assert.equal(at(23, 9).install, false);
+    assert.equal(at(24.1, 9).install, true, 'the wait never grows past a day');
+});

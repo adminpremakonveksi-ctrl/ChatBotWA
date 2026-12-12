@@ -261,3 +261,39 @@ test('the alert tick sends a queued silence notice to the owner numbers', async 
         config.recap.alerts = savedAlerts;
     }
 });
+
+test('the owner is told when frames keep coming but no customer message has arrived for ninety minutes in the evening (client, 2026-12-11)', async () => {
+    const savedTo = [...config.recap.to];
+    const savedAlerts = config.recap.alerts;
+    config.recap.to = ['628111222333'];
+    config.recap.alerts = true;
+    resetAlertSettings();
+    const { session, ev, socket } = harness('diam-pelanggan');
+    mock.timers.enable({ apis: ['setInterval'] });
+    let at = EVENING;
+    session.now = () => at;
+    try {
+        await open(session, ev);
+        setSetting('incoming:last_day', today(at));
+        setSetting('incoming:last_at', new Date(at - 60 * 60000).toISOString());
+
+        at += 10 * 60000;
+        socket.ws.emit('frame', { tag: 'message', attrs: { id: 'R1' } });
+        mock.timers.tick(300000);
+        assert.equal(getSetting(SILENCE_PENDING_KEY), null, 'seventy minutes without a customer is not enough');
+
+        at += 30 * 60000;
+        socket.ws.emit('frame', { tag: 'message', attrs: { id: 'R2' } });
+        mock.timers.tick(300000);
+        const pending = JSON.parse(getSetting(SILENCE_PENDING_KEY));
+        assert.ok(pending, 'a replayed message node cannot hide a bot that no customer reaches');
+        assert.equal(pending.kind, 'pelanggan');
+        assert.match(silenceNoticeText(pending), /tidak ada pesan pelanggan yang sampai ke bot/);
+        assert.match(silenceNoticeText(pending), /Jangan scan ulang dulu/);
+    } finally {
+        config.recap.to = savedTo;
+        config.recap.alerts = savedAlerts;
+        mock.timers.reset();
+        await session.stop();
+    }
+});

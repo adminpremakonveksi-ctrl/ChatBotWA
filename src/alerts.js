@@ -25,6 +25,7 @@ export const HEAL_SENT_KEY = 'alert:heal_sent_at';
 export const SILENCE_FROM = '17:15';
 export const SILENCE_UNTIL = '23:00';
 export const SILENCE_NOTICE_MS = 40 * 60000;
+export const CUSTOMER_SILENCE_NOTICE_MS = 90 * 60000;
 export const SILENCE_REPEAT_MS = 2 * 3600000;
 
 const state = { cursor: 0 };
@@ -114,8 +115,10 @@ const clockOf = (value) => {
     return date ? clock(date) : '-';
 };
 
-export function silenceNoticeText({ since, keyState = null } = {}) {
-    const first = `Peringatan: bot tersambung tetapi tidak menerima pesan apa pun sejak ${clockOf(since)}. Kalau ada pelanggan yang menulis di HP toko, pesannya belum sampai ke bot. Mohon balas langsung dari HP toko, dan kabari developer jamnya.`;
+export function silenceNoticeText({ since, keyState = null, kind = 'pesan' } = {}) {
+    const first = kind === 'pelanggan'
+        ? `Peringatan: sudah lama tidak ada pesan pelanggan yang sampai ke bot, terakhir ${clockOf(since)}. Bisa jadi memang sepi. Tetapi kalau di HP toko ada pelanggan yang menulis, pesannya tidak sampai ke bot. Mohon cek HP toko dan balas langsung bila ada, lalu kabari developer jamnya. Jangan scan ulang dulu.`
+        : `Peringatan: bot tersambung tetapi tidak menerima pesan apa pun sejak ${clockOf(since)}. Kalau ada pelanggan yang menulis di HP toko, pesannya belum sampai ke bot. Mohon balas langsung dari HP toko, dan kabari developer jamnya.`;
     const state = keyState ?? keyStatus()[0]?.state ?? null;
 
     return state === 'habis' ? `${first}\nCatatan: saldo Ollama juga habis, jadi isi kredit di ollama.com/plans.` : first;
@@ -132,9 +135,9 @@ export function silenceNoticeAllowed(at = Date.now()) {
     return !last || at - last >= SILENCE_REPEAT_MS;
 }
 
-export function queueSilenceNotice({ since, keyState = null, at = Date.now() } = {}) {
+export function queueSilenceNotice({ since, keyState = null, kind = 'pesan', at = Date.now() } = {}) {
     if (!silenceNoticeAllowed(at)) return false;
-    setSetting(SILENCE_PENDING_KEY, JSON.stringify({ since: moment(since)?.toISOString() ?? null, keyState, at: new Date(at).toISOString() }));
+    setSetting(SILENCE_PENDING_KEY, JSON.stringify({ since: moment(since)?.toISOString() ?? null, keyState, kind, at: new Date(at).toISOString() }));
     setSetting(SILENCE_SENT_KEY, String(at));
 
     return true;

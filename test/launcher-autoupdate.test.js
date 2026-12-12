@@ -21,6 +21,8 @@ $script:installedFiles = 0
 $script:latestSha = ''
 $script:dev = $false
 $script:installThrows = $false
+$script:stageThrows = $false
+$script:staged = 0
 $script:addsFile = $false
 $script:botRunning = $false
 $script:taskState = 'Ready'
@@ -35,6 +37,8 @@ function Reset-Stubs {
     $script:latestSha = ''
     $script:dev = $false
     $script:installThrows = $false
+    $script:stageThrows = $false
+    $script:staged = 0
     $script:addsFile = $false
     $script:botRunning = $false
     $script:taskState = 'Ready'
@@ -64,8 +68,14 @@ function Get-LatestVersion {
     if (-not $script:latestSha) { return $null }
     return @{ Src = @{ Owner = 'o'; Repo = 'r'; Branch = 'main' }; Sha = $script:latestSha }
 }
+function Get-StagedUpdate {
+    param($Latest, [string]$StageDir)
+    $script:staged++
+    if ($script:stageThrows) { throw 'codeload tidak terjangkau' }
+    return $StageDir
+}
 function Install-UpdateFiles {
-    param($Latest)
+    param($Latest, [string]$Staged)
     $script:installedFiles++
     Set-Content -LiteralPath (Join-Path $root 'src\index.js') -Value 'new' -Encoding ascii
     if ($script:addsFile) { Set-Content -LiteralPath (Join-Path $root 'src\baru.js') -Value 'baru' -Encoding ascii }
@@ -167,6 +177,18 @@ if ($result.reason -notmatch 'unduhan rusak') { throw 'throws: the raw reason is
 if ((Get-Content -LiteralPath (Join-Path $dir 'src\index.js') -Raw).Trim() -ne 'old') { throw 'throws: the backup is restored' }
 if ((Get-Content -LiteralPath (Join-Path $dir 'data\versi.txt') -Raw).Trim() -ne 'aaaaaaa1111') { throw 'throws: the installed version stays unchanged' }
 if (Test-Path (Join-Path $dir $lockFile)) { throw 'throws: the lock is removed' }
+Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+
+$dir = New-Scenario 'downloadfails'
+$script:latestSha = $newSha
+$script:stageThrows = $true
+Invoke-AutoUpdate
+Assert-Refused $dir 'downloadfails'
+if ($script:installedFiles -ne 0) { throw 'downloadfails: nothing is installed' }
+if ($script:stopped -ne 0) { throw 'downloadfails: the bot is never stopped for a download that failed' }
+if (Test-Path (Join-Path $dir 'data\kode-sebelumnya')) { throw 'downloadfails: the old code is not even backed up' }
+if (Test-Path (Join-Path $dir $resultFile)) { throw 'downloadfails: no failure result, the bot just keeps running' }
+if ((Get-Content -LiteralPath (Join-Path $dir $refusedFile) -Raw) -notmatch 'codeload tidak terjangkau') { throw 'downloadfails: the real reason is kept' }
 Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
 
 $dir = New-Scenario 'uptodate'
@@ -303,7 +325,7 @@ test('the launcher offers a hidden autoupdate action that never asks anything', 
     assert.doesNotMatch(body, /Read-Host|Start-Process|Write-Host|ReadKey/);
     assert.match(body, /pembaruan\.lock/);
     assert.match(body, /kode-sebelumnya/);
-    assert.match(body, /Install-UpdateFiles \$latest/);
+    assert.match(body, /Install-UpdateFiles \$latest \$staged/);
     assert.match(body, /Wait-Health -Seconds 90/);
     assert.match(body, /Set-InstalledVersion \$latest\.Sha/);
     assert.match(body, /Write-UpdateResult -Ok \$true/);

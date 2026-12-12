@@ -14,6 +14,8 @@ export const TICK_MS = 30000;
 export const HEALTH_MS = 5 * 60000;
 export const SILENT_FRAME_MS = 3 * 60000;
 export const SILENT_MESSAGE_MS = 60 * 60000;
+export const SILENT_CUSTOMER_MS = 90 * 60000;
+export const SILENT_CUSTOMER_MAX_MS = 6 * 3600000;
 export const STEP_GAP_MS = 2 * 60000;
 export const MAX_STEPS_HOUR = 6;
 export const STEP3_LIMIT = 3;
@@ -152,7 +154,21 @@ const triggerOf = (session, at) => {
         return { kind: 'diam', text: `tidak ada pesan masuk ${Math.max(1, Math.round((at - lastMessage) / 60000))} menit` };
     }
 
+    const lastCustomer = Date.parse(health.lastCustomerAt ?? '');
+    const customerGap = at - lastCustomer;
+    if (isBotActive(new Date(at)) && Number.isFinite(lastCustomer) && customerGap >= SILENT_CUSTOMER_MS && customerGap <= SILENT_CUSTOMER_MAX_MS) {
+        return { kind: 'pelanggan-diam', text: `tidak ada pesan pelanggan ${Math.round(customerGap / 60000)} menit padahal sebelumnya ada, mungkin bot tuli diam-diam` };
+    }
+
     return null;
+};
+
+const keyEvidence = (session) => {
+    try {
+        return typeof session.keySummary === 'function' ? session.keySummary() : null;
+    } catch {
+        return null;
+    }
 };
 
 const stepLiveness = async (session, log) => {
@@ -247,6 +263,8 @@ async function stepForSession(session, at, log) {
         return null;
     }
 
+    if (trigger.kind === 'pelanggan-diam' && ladder.step3.length >= 1) return null;
+
     const gap = ladder.warnedAt ? WARNED_RETRY_MS : STEP_GAP_MS;
     if (ladder.lastStepAt !== null && at - ladder.lastStepAt < gap) return null;
 
@@ -273,7 +291,7 @@ async function stepForSession(session, at, log) {
     state.steps.push(at);
     if (number === 3) ladder.step3 = [...ladder.step3, at].filter((stamp) => at - stamp < STEP3_WINDOW_MS);
     (session.log ?? log).info(
-        { langkah: number, pemicu: trigger.text, frame: health.nodes, versi: health.version, jaringan: lastNetworkText() },
+        { langkah: number, pemicu: trigger.text, frame: health.nodes, versi: health.version, jaringan: lastNetworkText(), kunci: keyEvidence(session) },
         `pemulihan sambungan langkah ${number}`,
     );
     const result = number === 1

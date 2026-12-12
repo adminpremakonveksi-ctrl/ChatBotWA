@@ -515,3 +515,66 @@ test('a message read before a restart and redelivered after it is a duplicate, n
     assert.doesNotThrow(() => broken.healing.received({ id: 'X' }));
     assert.equal(broken.healing.failed({ ...dup, key: { ...dup.key, id: 'Y' } }), true);
 });
+
+test('a message that was already read and keeps being resent is confirmed to WhatsApp once, so the server stops replaying it', async (t) => {
+    const receipts = [];
+    const f = fixture(t, { wasSeen: (id) => id === 'LAMA1' });
+    f.socket.sendReceipt = async (...args) => { receipts.push(args); };
+
+    assert.equal(f.healing.failed(failure('LAMA1')), true);
+    assert.equal(f.healing.failed(failure('LAMA1')), true);
+    await new Promise(setImmediate);
+
+    assert.equal(receipts.length, 1, 'one receipt per message id');
+    assert.deepEqual(receipts[0], ['255086848700630@lid', '6281999911895:0@s.whatsapp.net', ['LAMA1'], 'sender']);
+    assert.equal(f.healing.status().pending, 0, 'an old message is not queued for recovery');
+    assert.ok(f.logs.some((l) => l[0] === 'info' && /dikonfirmasi ke WhatsApp/.test(l[2])));
+
+    assert.equal(f.healing.failed(failure('BARU1')), true);
+    await new Promise(setImmediate);
+    assert.equal(receipts.length, 1, 'a message not read yet is recovered, never confirmed');
+});
+
+test('a confirmation that fails is retried on the next replay and never throws', async (t) => {
+    const f = fixture(t, { wasSeen: () => true });
+    let calls = 0;
+    f.socket.sendReceipt = async () => { calls += 1; throw new Error('putus'); };
+
+    assert.doesNotThrow(() => f.healing.failed(failure('LAMA2')));
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+    f.healing.failed(failure('LAMA2'));
+    await new Promise(setImmediate);
+    assert.equal(calls, 2);
+});
+
+test('a message the bot gives up on is confirmed too, so it is not replayed at every reconnect', async (t) => {
+    const receipts = [];
+    const f = fixture(t);
+    f.socket.sendReceipt = async (...args) => { receipts.push(args); };
+
+    f.healing.failed(failure('SERAH1'));
+    assert.equal(receipts.length, 0, 'while it is still being recovered it is not confirmed');
+    f.healing.release([...f.healing.state.pending]);
+    await new Promise(setImmediate);
+
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0][2][0], 'SERAH1');
+});
+
+test('the report counts replays, confirmations and failed confirmations so the log shows whether the replay stops', async (t) => {
+    const f = fixture(t, { wasSeen: () => true });
+    let fail = false;
+    f.socket.sendReceipt = async () => { if (fail) throw new Error('putus'); };
+
+    f.healing.failed(failure('R1'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    fail = true;
+    f.healing.failed(failure('R2'));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    const report = f.healing.report();
+    assert.equal(report.pesanLamaDikirimUlang, 2);
+    assert.equal(report.pesanLamaDikonfirmasi, 1);
+    assert.equal(report.konfirmasiGagal, 1);
+});
