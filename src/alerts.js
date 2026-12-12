@@ -78,6 +78,10 @@ export function updateNoticeText(result) {
     const sha = String(result?.sha ?? '').slice(0, 7);
     const from = String(result?.from ?? '').slice(0, 7);
 
+    if (result?.ok === false && result?.stalled) {
+        return `Pembaruan otomatis ke versi ${sha} berhenti di tengah jalan. Bot tetap berjalan dan akan mencoba memasang lagi sendiri. Tidak perlu apa-apa.`;
+    }
+
     if (result?.ok === false) {
         return `Pembaruan otomatis ke versi ${sha} gagal, jadi bot kembali ke versi sebelumnya${from ? ` (${from})` : ''}. Tidak perlu apa-apa; bot tetap berjalan.`;
     }

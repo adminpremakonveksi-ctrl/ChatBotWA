@@ -285,7 +285,10 @@ export function reportUpdateResult({ dir = dataDir, io = fs } = {}) {
     countFailure(result);
     queueUpdateNotice(result);
 
-    if (result.ok === false) {
+    if (result.ok === false && result.stalled) {
+        recordActivity({ source: 'pembaruan', action: `Pembaruan otomatis ke versi ${sha} berhenti di tengah jalan, bot tetap berjalan`, detail: result.reason ?? null });
+        log.info({ sha, reason: result.reason ?? null }, 'pembaruan otomatis berhenti di tengah jalan, bot tetap berjalan dan akan mencoba lagi sendiri');
+    } else if (result.ok === false) {
         recordActivity({
             source: 'pembaruan',
             action: `Pembaruan otomatis ke versi ${sha} gagal, bot kembali ke versi sebelumnya`,
@@ -312,9 +315,14 @@ const updaterNote = () => {
     }
 };
 
-export function reportStalledUpdate({ dir = dataDir, now = Date.now() } = {}) {
+export function reportStalledUpdate({ dir = dataDir, now = Date.now(), installed = null } = {}) {
     const attempt = lastAttempt();
     if (!attempt?.at || attempt.stalled) return null;
+    if (installed && attempt.sha && sha7(attempt.sha) === sha7(installed)) {
+        setSetting(ATTEMPT_KEY, JSON.stringify({ ...attempt, stalled: true }));
+
+        return null;
+    }
     if (now - attempt.at < STALLED_AFTER_MS) return null;
     if (!readRunningMarker(dir)) return null;
     if (fs.existsSync(path.join(dir, RESULT_NAME))) return null;
@@ -333,6 +341,7 @@ export function reportStalledUpdate({ dir = dataDir, now = Date.now() } = {}) {
         at: new Date(now).toISOString(),
         reason: `pembaruan berhenti di tengah jalan tanpa laporan; program pembaruan tidak sempat menulis sebabnya${updaterNote() ? `. Baris terakhir catatannya: ${updaterNote()}` : ', dan tidak ada catatan logs\\pembaruan.log'}`,
         rolledBack: false,
+        stalled: true,
     };
 
     try {
@@ -348,9 +357,8 @@ export function reportStalledUpdate({ dir = dataDir, now = Date.now() } = {}) {
 
 export async function autoUpdateTick({ manager, bot, actions, clock = Date.now, status = updateStatus, dir = dataDir, bootedAt = Date.now() - process.uptime() * 1000 }) {
     try {
-        reportStalledUpdate({ dir, now: clock() });
-
         const update = status();
+        reportStalledUpdate({ dir, now: clock(), installed: update.installed ?? null });
         const decision = decideAutoUpdate({
             enabled: config.update.auto,
             update,

@@ -790,7 +790,7 @@ test('an updater that started but never reported is recorded as failed once, so 
         const result = reportStalledUpdate({ dir, now: NOW });
         assert.equal(result.ok, false);
         assert.match(result.reason, /berhenti di tengah jalan/);
-        assert.ok(activity().some((row) => /gagal/.test(row.action)));
+        assert.ok(activity().some((row) => /berhenti di tengah jalan/.test(row.action)));
         assert.equal(JSON.parse(getSetting(LAST_RESULT_KEY)).sha, 'bbbbbbb');
 
         assert.equal(reportStalledUpdate({ dir, now: NOW + 60000 }), null, 'reported once');
@@ -843,4 +843,28 @@ test('a failed version is retried by itself with a growing wait, up to a day', (
     assert.equal(at(4.1, 2).install, true);
     assert.equal(at(23, 9).install, false);
     assert.equal(at(24.1, 9).install, true, 'the wait never grows past a day');
+});
+
+test('a stalled update is a quiet note that says the bot keeps running, and an update that actually installed is not reported at all', () => {
+    const dir = tempDir();
+
+    clearUpdateState();
+    try {
+        setSetting(ATTEMPT_KEY, JSON.stringify({ sha: 'bbbbbbb', at: NOW - 30 * 60000 }));
+        fs.writeFileSync(path.join(dir, RUNNING_NAME), JSON.stringify({ pid: 4242 }));
+        assert.equal(reportStalledUpdate({ dir, now: NOW, installed: 'bbbbbbb' }), null, 'the version is already installed');
+        assert.equal(activity().length, 0);
+
+        setSetting(ATTEMPT_KEY, JSON.stringify({ sha: 'bbbbbbb', at: NOW - 30 * 60000 }));
+        const before = latestErrorId();
+        const result = reportStalledUpdate({ dir, now: NOW, installed: 'aaaaaaa' });
+        assert.equal(result.stalled, true);
+        assert.ok(activity().some((row) => /berhenti di tengah jalan, bot tetap berjalan/.test(row.action)));
+        assert.equal(errorsSince(before).filter((row) => row.guide_level !== 'info').length, 0, 'no pop-up and no table row for a note');
+        assert.equal(guideOf('pembaruan otomatis berhenti di tengah jalan, bot tetap berjalan dan akan mencoba lagi sendiri').level, 'info');
+        assert.match(updateNoticeText(result), /berhenti di tengah jalan\. Bot tetap berjalan dan akan mencoba memasang lagi sendiri/);
+    } finally {
+        clearUpdateState();
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
 });
